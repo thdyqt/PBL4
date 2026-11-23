@@ -302,6 +302,18 @@
             if (virusBadge) {
                 const vText = virusBadge.querySelector(".virus-badge-text");
                 const vStatus = (virusBadge.dataset.virusStatus || item.dataset.virusStatus || "").toLowerCase();
+                const vIcon = virusBadge.querySelector("i.fa-solid:not(.fa-arrows-rotate)");
+                if (vIcon) {
+                    if (vStatus === "safe") {
+                        vIcon.className = "fa-solid fa-shield-halved";
+                    } else if (vStatus === "scanning") {
+                        vIcon.className = "fa-solid fa-shield-virus fa-spin";
+                    } else if (vStatus === "threat") {
+                        vIcon.className = "fa-solid fa-triangle-exclamation";
+                    } else {
+                        vIcon.className = "fa-solid fa-shield-halved";
+                    }
+                }
                 if (vText) {
                     if (vStatus === "safe") {
                         vText.textContent = t("antivirus.safe", "File an toàn");
@@ -348,14 +360,14 @@
         const st = (status || "").toLowerCase();
 
         let badgeClass = "neutral";
-        let iconClass = "fa-shield";
+        let iconClass = "fa-shield-halved";
         let label = t("antivirus.error", "Chưa quét virus");
         let tooltip = result || t("antivirus.error", "Chưa có thông tin quét mã độc");
 
         let i18nKey = "antivirus.error";
         if (st === "safe") {
             badgeClass = "safe";
-            iconClass = "fa-shield-check";
+            iconClass = "fa-shield-halved";
             i18nKey = "antivirus.safe";
             label = t("antivirus.safe", "File an toàn");
             tooltip = result || t("antivirus.safe_tooltip", "Windows Defender: Không phát hiện mối đe dọa");
@@ -373,7 +385,7 @@
             tooltip = result || t("antivirus.threat_tooltip", "Cảnh báo: Windows Defender phát hiện tệp có chứa mối đe dọa tiềm ẩn!");
         } else if (st === "not_available") {
             badgeClass = "neutral";
-            iconClass = "fa-shield";
+            iconClass = "fa-shield-halved";
             i18nKey = "antivirus.not_available";
             label = t("antivirus.not_available", "Defender không khả dụng");
             tooltip = result || t("antivirus.not_available", "Windows Defender không khả dụng trên máy này");

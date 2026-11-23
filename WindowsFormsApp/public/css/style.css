@@ -12242,6 +12242,11 @@ html[data-theme="dark"] .chart-badge-pill {
 
    ========================================================================== */
 
+/* Fallback FontAwesome Pro icon */
+.fa-shield-check:before {
+    content: "\f3ed" !important;
+}
+
 .virus-badge {
 
     display: inline-flex;
@@ -12266,6 +12271,13 @@ html[data-theme="dark"] .chart-badge-pill {
 
     box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03);
 
+}
+
+.virus-badge > i:first-child {
+    font-size: 14px;
+    display: inline-block;
+    vertical-align: middle;
+    flex-shrink: 0;
 }
 
 
