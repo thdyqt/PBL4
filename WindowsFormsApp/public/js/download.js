@@ -244,7 +244,10 @@
                     }
                     statusEl.textContent = text;
                 } else {
-                    statusEl.textContent = getStateText(state);
+                    const errMsg = item.dataset.errorMessage || "";
+                    statusEl.textContent = ((state === "failed" || state === "cancelled") && errMsg)
+                        ? `${getStateText(state)}: ${errMsg}`
+                        : getStateText(state);
                 }
             }
 
@@ -716,7 +719,12 @@
                    (elapsedSec ? ` (${durationWord}: ${elapsedSec}s${avgSpeed ? ` — ${avgWord}: ${avgSpeed}` : ""})` : "") +
                    (completedAt ? ` • ${completedAt}` : "");
         }
-        if (d.state === "failed" && d.error) text += ": " + d.error;
+        if ((d.state === "failed" || d.state === "cancelled") && d.error) {
+            item.dataset.errorMessage = d.error;
+            text += ": " + d.error;
+        } else if (d.state === "downloading" || d.state === "preparing" || d.state === "completed") {
+            item.dataset.errorMessage = "";
+        }
         status.textContent = text;
         status.classList.toggle("is-error", d.state === "failed" || d.state === "cancelled");
         status.classList.toggle("is-done", d.state === "completed");
@@ -764,9 +772,23 @@
         const item = document.getElementById(msg.taskId);
         if (!item) { alert(msg.message); return; }
         const status = ensureExtras(item, 0);
+        const errMsg = msg.message || "";
         item.dataset.state = "failed";
-        status.textContent = "Lỗi: " + msg.message;
+        item.dataset.errorMessage = errMsg;
+        const failedText = getStateText("failed");
+        status.textContent = errMsg ? `${failedText}: ${errMsg}` : failedText;
         status.classList.add("is-error");
+        const statusPill = item.querySelector(".status-pill");
+        if (statusPill) {
+            statusPill.className = "status-pill status-pill-failed";
+            statusPill.textContent = failedText;
+        }
+        const btnPause = item.querySelector(".btn-pause-resume");
+        if (btnPause) btnPause.style.display = "none";
+        const btnCancel = item.querySelector(".btn-cancel");
+        if (btnCancel) btnCancel.style.display = "none";
+        const btnForce = item.querySelector(".btn-force-start");
+        if (btnForce) btnForce.style.display = "none";
         syncHeaderPauseButtons();
         if (window.applyFilter) window.applyFilter();
     }
@@ -1550,12 +1572,14 @@
         const safeFileName = (fileName || "").replace(/"/g, "&quot;");
         const safeTargetPath = (rec.targetPath || "").replace(/"/g, "&quot;");
         const safeSourceUrl = (rec.sourceUrl || "").replace(/"/g, "&quot;");
+        const safeErrorMessage = (rec.errorMessage || "").replace(/&/g, "&amp;").replace(/"/g, "&quot;");
 
         const html = `
             <div class="download-item" id="${rec.id}"
                  role="article"
                  aria-labelledby="${rec.id}-filename"
                  data-state="${state}"
+                 data-error-message="${safeErrorMessage}"
                  data-category="${category}"
                  data-file-name="${safeFileName}"
                  data-created-at="${createdAtTs}"

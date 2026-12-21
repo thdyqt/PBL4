@@ -15870,5 +15870,25 @@ html[data-theme="dark"] .countdown-preset-pill.active {
     color: #ffffff !important;
 }
 
+/* Ensure Disk Space Modal primary button text & icon stay white in all themes */
+.btn-disk-action.primary,
+.btn-disk-action.primary *,
+#btn-disk-switch-folder,
+#btn-disk-switch-folder *,
+.btn-disk-action.primary:hover,
+.btn-disk-action.primary:hover *,
+#btn-disk-switch-folder:hover,
+#btn-disk-switch-folder:hover *,
+html[data-theme="light"] .btn-disk-action.primary,
+html[data-theme="light"] .btn-disk-action.primary *,
+html[data-theme="light"] #btn-disk-switch-folder,
+html[data-theme="light"] #btn-disk-switch-folder *,
+html[data-theme="dark"] .btn-disk-action.primary,
+html[data-theme="dark"] .btn-disk-action.primary *,
+html[data-theme="dark"] #btn-disk-switch-folder,
+html[data-theme="dark"] #btn-disk-switch-folder * {
+    color: #ffffff !important;
+}
+
 
 

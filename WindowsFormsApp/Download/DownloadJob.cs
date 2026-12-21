@@ -443,13 +443,19 @@ namespace WindowsFormsApp.Download
                 using (var fs = new FileStream(TargetPath, FileMode.Open, FileAccess.Write, FileShare.ReadWrite, 1, true))
                 {
                     fs.Seek(start, SeekOrigin.Begin);
+                    bool flushed = false;
                     try
                     {
                         long got = await PumpAsync(resp, fs, seg, ct).ConfigureAwait(false);
+                        fs.Flush(true);
+                        flushed = true;
                     }
                     finally
                     {
-                        try { fs.Flush(true); } catch { }
+                        if (!flushed)
+                        {
+                            try { fs.Flush(true); } catch { }
+                        }
                     }
                 }
             }
@@ -512,13 +518,19 @@ namespace WindowsFormsApp.Download
                 using (var fs = new FileStream(TargetPath, FileMode.Create, FileAccess.Write, FileShare.Read, 1, true))
                 {
                     long got;
+                    bool flushed = false;
                     try
                     {
                         got = await PumpAsync(resp, fs, null, ct).ConfigureAwait(false);
+                        fs.Flush(true);
+                        flushed = true;
                     }
                     finally
                     {
-                        try { fs.Flush(true); } catch { }
+                        if (!flushed)
+                        {
+                            try { fs.Flush(true); } catch { }
+                        }
                     }
                     if (TotalBytes > 0 && got != TotalBytes)
                         throw new IOException("Dữ liệu nhận được không đầy đủ (" + got + "/" + TotalBytes + " byte).");
@@ -792,18 +804,39 @@ namespace WindowsFormsApp.Download
             return false;
         }
 
+        private static bool IsDiskFull(Exception ex)
+        {
+            if (ex == null) return false;
+            var io = ex as IOException;
+            if (io != null)
+            {
+                int win32 = io.HResult & 0xFFFF;
+                if (win32 == 112 || win32 == 39) return true; // ERROR_DISK_FULL / ERROR_HANDLE_DISK_FULL
+            }
+            return !string.IsNullOrEmpty(ex.Message) &&
+                   ex.Message.IndexOf("not enough space on the disk", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
         private static string Describe(Exception ex)
         {
             if (ex is TimeoutException || ex is DownloadException) return ex.Message;
 
             var s = SettingsManager.Current;
+            bool isEn = s != null && string.Equals(s.Language, "en", StringComparison.OrdinalIgnoreCase);
+
+            if (IsDiskFull(ex) || IsDiskFull(ex.InnerException))
+            {
+                return isEn
+                    ? "Not enough free disk space to write the file (ERROR_DISK_FULL). Please free up space and try again."
+                    : "Không đủ dung lượng trống trên ổ đĩa để ghi tệp tin (ERROR_DISK_FULL). Vui lòng giải phóng dung lượng rồi thử lại.";
+            }
+
             if (s != null && s.Proxy != null && s.Proxy.Enabled &&
                 (ex.Message.IndexOf("connect", StringComparison.OrdinalIgnoreCase) >= 0 ||
                  ex.Message.IndexOf("refused", StringComparison.OrdinalIgnoreCase) >= 0 ||
                  (ex.InnerException != null && (ex.InnerException.Message.IndexOf("connect", StringComparison.OrdinalIgnoreCase) >= 0 ||
                                                 ex.InnerException.Message.IndexOf("refused", StringComparison.OrdinalIgnoreCase) >= 0))))
             {
-                bool isEn = string.Equals(s.Language, "en", StringComparison.OrdinalIgnoreCase);
                 return isEn
                     ? $"Proxy connection error ({s.Proxy.Host}:{s.Proxy.Port}): Unable to reach server. Please check Proxy in Settings or disable Proxy."
                     : $"Lỗi kết nối máy chủ Proxy ({s.Proxy.Host}:{s.Proxy.Port}): Không thể kết nối. Vui lòng kiểm tra lại Proxy trong Cài đặt hoặc tắt Proxy nếu không sử dụng.";
