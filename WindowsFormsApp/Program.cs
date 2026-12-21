@@ -74,6 +74,7 @@ namespace WindowsFormsApp
                 using (var client = new HttpClient())
                 {
                     client.Timeout = TimeSpan.FromSeconds(3);
+                    client.DefaultRequestHeaders.Add("X-DUT-Token", WindowsFormsApp.IPC.BrowserExtensionServer.SharedAuthToken);
                     if (!string.IsNullOrWhiteSpace(url))
                     {
                         var payload = new

@@ -8,6 +8,7 @@ const DEFAULT_EXTENSIONS = [
 ];
 
 const SERVER_URL = "http://127.0.0.1:8989";
+const IPC_AUTH_TOKEN = "DUT-PBL4-IPC-9F8A7C3E2B1D";
 
 document.addEventListener("DOMContentLoaded", () => {
     const toggleEnable = document.getElementById("toggle-enable");
@@ -103,7 +104,10 @@ document.addEventListener("DOMContentLoaded", () => {
         try {
             const controller = new AbortController();
             const timeout = setTimeout(() => controller.abort(), 800);
-            const res = await fetch(`${SERVER_URL}/ping`, { signal: controller.signal });
+            const res = await fetch(`${SERVER_URL}/ping`, {
+                headers: { "X-DUT-Token": IPC_AUTH_TOKEN },
+                signal: controller.signal
+            });
             clearTimeout(timeout);
 
             if (res.ok) {

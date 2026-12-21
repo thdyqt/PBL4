@@ -316,8 +316,8 @@
                 }
                 if (vText) {
                     if (vStatus === "safe") {
-                        vText.textContent = t("antivirus.safe", "File an toàn");
-                        virusBadge.title = t("antivirus.safe_tooltip", "Windows Defender: Không phát hiện mối đe dọa");
+                        vText.textContent = t("antivirus.safe", "Không phát hiện mối đe dọa");
+                        virusBadge.title = t("antivirus.safe_tooltip", "Windows Defender: Không phát hiện mối đe dọa trong lần quét hiện tại");
                     } else if (vStatus === "scanning") {
                         vText.textContent = t("antivirus.scanning", "Đang quét virus...");
                         virusBadge.title = t("antivirus.scanning", "Đang quét virus qua Windows Defender...");
@@ -369,8 +369,8 @@
             badgeClass = "safe";
             iconClass = "fa-shield-halved";
             i18nKey = "antivirus.safe";
-            label = t("antivirus.safe", "File an toàn");
-            tooltip = result || t("antivirus.safe_tooltip", "Windows Defender: Không phát hiện mối đe dọa");
+            label = t("antivirus.safe", "Không phát hiện mối đe dọa");
+            tooltip = result || t("antivirus.safe_tooltip", "Windows Defender: Không phát hiện mối đe dọa trong lần quét hiện tại");
         } else if (st === "scanning") {
             badgeClass = "scanning";
             iconClass = "fa-shield-virus fa-spin";
@@ -754,7 +754,7 @@
             if (window.showAppToast) window.showAppToast(warnMsg);
         } else if (msg.status === "safe") {
             if (window.showAppToast) {
-                const safeMsg = isEn ? "Windows Defender: File is safe!" : "Windows Defender: Tệp an toàn, không có mã độc!";
+                const safeMsg = isEn ? "Windows Defender: No threats detected in the current scan." : "Windows Defender: Không phát hiện mối đe dọa trong lần quét hiện tại.";
                 window.showAppToast(safeMsg);
             }
         }

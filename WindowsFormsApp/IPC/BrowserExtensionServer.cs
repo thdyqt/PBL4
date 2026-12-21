@@ -22,6 +22,8 @@ namespace WindowsFormsApp.IPC
 
         public const int Port = 8989;
         public static readonly string Prefix = $"http://127.0.0.1:{Port}/";
+        public const string SharedAuthToken = "DUT-PBL4-IPC-9F8A7C3E2B1D";
+        private const int MaxPayloadBytes = 64 * 1024;
 
         /// <summary>
         /// Sự kiện phát ra khi extension bắt được một liên kết tải mới
@@ -103,7 +105,7 @@ namespace WindowsFormsApp.IPC
                 res.Headers.Add("Access-Control-Allow-Origin", "http://127.0.0.1");
             }
             res.Headers.Add("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-            res.Headers.Add("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With");
+            res.Headers.Add("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With, X-DUT-Token");
             res.ContentType = "application/json; charset=utf-8";
 
             // Xử lý Preflight CORS request
@@ -138,6 +140,15 @@ namespace WindowsFormsApp.IPC
                 // 2. Kích hoạt và phục hồi cửa sổ ứng dụng (Single-Instance restore)
                 if (path == "/restore" || path == "/activate")
                 {
+                    if (!IsAuthorized(req))
+                    {
+                        res.StatusCode = 401;
+                        byte[] unauthBytes = Encoding.UTF8.GetBytes("{\"success\":false,\"error\":\"Unauthorized: Invalid or missing X-DUT-Token\"}");
+                        await res.OutputStream.WriteAsync(unauthBytes, 0, unauthBytes.Length);
+                        res.Close();
+                        return;
+                    }
+
                     LinkCaptured?.Invoke(new CapturedLinkDto { Url = "" });
                     byte[] restoreBytes = Encoding.UTF8.GetBytes("{\"success\":true,\"message\":\"Window restored\"}");
                     res.StatusCode = 200;
@@ -149,10 +160,44 @@ namespace WindowsFormsApp.IPC
                 // 3. Bắt link tải: POST /capture
                 if (path == "/capture" && req.HttpMethod == "POST")
                 {
-                    string jsonBody;
-                    using (var reader = new StreamReader(req.InputStream, req.ContentEncoding ?? Encoding.UTF8))
+                    if (!IsAuthorized(req))
                     {
-                        jsonBody = await reader.ReadToEndAsync();
+                        res.StatusCode = 401;
+                        byte[] unauthBytes = Encoding.UTF8.GetBytes("{\"success\":false,\"error\":\"Unauthorized: Invalid or missing X-DUT-Token\"}");
+                        await res.OutputStream.WriteAsync(unauthBytes, 0, unauthBytes.Length);
+                        res.Close();
+                        return;
+                    }
+
+                    if (req.ContentLength64 > MaxPayloadBytes)
+                    {
+                        res.StatusCode = 413;
+                        byte[] tooLargeBytes = Encoding.UTF8.GetBytes("{\"success\":false,\"error\":\"Payload exceeds maximum allowed size (64 KB)\"}");
+                        await res.OutputStream.WriteAsync(tooLargeBytes, 0, tooLargeBytes.Length);
+                        res.Close();
+                        return;
+                    }
+
+                    string jsonBody;
+                    using (var ms = new MemoryStream())
+                    {
+                        var buffer = new byte[4096];
+                        int totalRead = 0;
+                        int bytesRead;
+                        while ((bytesRead = await req.InputStream.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false)) > 0)
+                        {
+                            totalRead += bytesRead;
+                            if (totalRead > MaxPayloadBytes)
+                            {
+                                res.StatusCode = 413;
+                                byte[] tooLargeBytes = Encoding.UTF8.GetBytes("{\"success\":false,\"error\":\"Payload exceeds maximum allowed size (64 KB)\"}");
+                                await res.OutputStream.WriteAsync(tooLargeBytes, 0, tooLargeBytes.Length);
+                                res.Close();
+                                return;
+                            }
+                            ms.Write(buffer, 0, bytesRead);
+                        }
+                        jsonBody = (req.ContentEncoding ?? Encoding.UTF8).GetString(ms.ToArray());
                     }
 
                     if (string.IsNullOrWhiteSpace(jsonBody))
@@ -171,6 +216,20 @@ namespace WindowsFormsApp.IPC
 
                     if (dto != null && !string.IsNullOrWhiteSpace(dto.Url))
                     {
+                        if (!Uri.TryCreate(dto.Url.Trim(), UriKind.Absolute, out Uri parsedUri) ||
+                            (!string.Equals(parsedUri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) &&
+                             !string.Equals(parsedUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) &&
+                             !string.Equals(parsedUri.Scheme, Uri.UriSchemeFtp, StringComparison.OrdinalIgnoreCase)))
+                        {
+                            res.StatusCode = 400;
+                            byte[] badUrlBytes = Encoding.UTF8.GetBytes("{\"success\":false,\"error\":\"Invalid URL: only http, https, and ftp schemes are allowed\"}");
+                            await res.OutputStream.WriteAsync(badUrlBytes, 0, badUrlBytes.Length);
+                            res.Close();
+                            return;
+                        }
+
+                        dto.Url = parsedUri.AbsoluteUri;
+
                         // Kích hoạt sự kiện thông báo cho Form1 và giao diện người dùng
                         LinkCaptured?.Invoke(dto);
 
@@ -206,6 +265,11 @@ namespace WindowsFormsApp.IPC
                 }
                 catch { }
             }
+        }
+
+        private static bool IsAuthorized(HttpListenerRequest req)
+        {
+            return string.Equals(req.Headers["X-DUT-Token"], SharedAuthToken, StringComparison.Ordinal);
         }
 
         /// <summary>

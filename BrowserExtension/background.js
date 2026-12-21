@@ -6,6 +6,7 @@
  */
 
 const DEFAULT_SERVER_URL = "http://127.0.0.1:8989";
+const IPC_AUTH_TOKEN = "DUT-PBL4-IPC-9F8A7C3E2B1D";
 const DEFAULT_EXTENSIONS = [
     "zip", "rar", "7z", "tar", "gz", "bz2", "xz",
     "iso", "img", "vhd", "bin",
@@ -244,6 +245,9 @@ async function pingServer(serverUrl) {
         const timeoutId = setTimeout(() => controller.abort(), 600);
         const res = await fetch(`${serverUrl}/ping`, {
             method: "GET",
+            headers: {
+                "X-DUT-Token": IPC_AUTH_TOKEN
+            },
             signal: controller.signal
         });
         clearTimeout(timeoutId);
@@ -263,7 +267,8 @@ async function sendToApp(serverUrl, payload) {
         const res = await fetch(`${serverUrl}/capture`, {
             method: "POST",
             headers: {
-                "Content-Type": "application/json"
+                "Content-Type": "application/json",
+                "X-DUT-Token": IPC_AUTH_TOKEN
             },
             body: JSON.stringify(payload)
         });

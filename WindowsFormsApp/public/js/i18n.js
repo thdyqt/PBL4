@@ -140,9 +140,9 @@
 
             "antivirus.scanning": "Đang quét virus qua Windows Defender...",
 
-            "antivirus.safe": "File an toàn",
+            "antivirus.safe": "Không phát hiện mối đe dọa",
 
-            "antivirus.safe_tooltip": "Windows Defender: Không phát hiện mối đe dọa",
+            "antivirus.safe_tooltip": "Windows Defender: Không phát hiện mối đe dọa trong lần quét hiện tại",
 
             "antivirus.threat": "Phát hiện mối đe dọa!",
 
@@ -1069,9 +1069,9 @@
 
             "antivirus.scanning": "Scanning for viruses (Windows Defender)...",
 
-            "antivirus.safe": "Safe File",
+            "antivirus.safe": "No threats found",
 
-            "antivirus.safe_tooltip": "Windows Defender: No threats detected",
+            "antivirus.safe_tooltip": "Windows Defender: No threats detected in the current scan",
 
             "antivirus.threat": "Threat Detected!",
 

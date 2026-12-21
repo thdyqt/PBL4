@@ -443,7 +443,14 @@ namespace WindowsFormsApp.Download
                 using (var fs = new FileStream(TargetPath, FileMode.Open, FileAccess.Write, FileShare.ReadWrite, 1, true))
                 {
                     fs.Seek(start, SeekOrigin.Begin);
-                    long got = await PumpAsync(resp, fs, seg, ct).ConfigureAwait(false);
+                    try
+                    {
+                        long got = await PumpAsync(resp, fs, seg, ct).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        try { fs.Flush(true); } catch { }
+                    }
                 }
             }
 
@@ -504,7 +511,15 @@ namespace WindowsFormsApp.Download
 
                 using (var fs = new FileStream(TargetPath, FileMode.Create, FileAccess.Write, FileShare.Read, 1, true))
                 {
-                    long got = await PumpAsync(resp, fs, null, ct).ConfigureAwait(false);
+                    long got;
+                    try
+                    {
+                        got = await PumpAsync(resp, fs, null, ct).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        try { fs.Flush(true); } catch { }
+                    }
                     if (TotalBytes > 0 && got != TotalBytes)
                         throw new IOException("Dữ liệu nhận được không đầy đủ (" + got + "/" + TotalBytes + " byte).");
                     TotalBytes = got;

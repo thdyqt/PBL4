@@ -193,7 +193,7 @@ namespace WindowsFormsApp.Download
                         result.IsSafe = true;
                         result.ThreatDetected = false;
                         result.Status = "safe";
-                        result.Message = "File an toàn (Windows Defender không phát hiện mối đe dọa)";
+                        result.Message = "Không phát hiện mối đe dọa trong lần quét hiện tại (Windows Defender)";
                     }
                     else if (result.ExitCode == 2)
                     {
@@ -203,7 +203,7 @@ namespace WindowsFormsApp.Download
                             result.IsSafe = true;
                             result.ThreatDetected = false;
                             result.Status = "safe";
-                            result.Message = "File an toàn (Windows Defender)";
+                            result.Message = "Không phát hiện mối đe dọa trong lần quét hiện tại (Windows Defender)";
                         }
                         else
                         {
