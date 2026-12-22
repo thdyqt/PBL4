@@ -2,11 +2,31 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
 namespace WindowsFormsApp.Download
 {
+    /// <summary>Mốc kiểm chứng dữ liệu đã flush xuống đĩa bằng SHA-256 của đuôi sample.</summary>
+    public sealed class SegmentCheckpoint
+    {
+        public long Downloaded { get; set; }
+        public int SampleLength { get; set; }
+        public string Sha256 { get; set; }
+    }
+
+    /// <summary>Báo cáo kiểm tra và tua lùi checkpoint trước khi Resume.</summary>
+    public sealed class ResumeVerificationReport
+    {
+        public bool WasCleanShutdown { get; set; }
+        public long TotalClaimedBytes { get; set; }
+        public long TotalVerifiedBytes { get; set; }
+        public long TotalRewoundBytes { get; set; }
+        public int RewoundSegments { get; set; }
+        public int HashMismatchSegments { get; set; }
+    }
+
     /// <summary>Metadata lưu cạnh file đang tải (file.ext.dlmeta) để Resume sau khi tắt app.</summary>
     public sealed class DownloadMeta
     {
@@ -16,6 +36,9 @@ namespace WindowsFormsApp.Download
         public string ETag { get; set; }
         public DateTimeOffset? LastModified { get; set; }
         public int Threads { get; set; }
+        public bool CleanShutdown { get; set; }
+        public long SavedAtUtcTicks { get; set; }
+        public string MetaHash { get; set; }
         public List<SegmentMeta> Segments { get; set; }
     }
 
@@ -25,7 +48,9 @@ namespace WindowsFormsApp.Download
         public long Start { get; set; }
         public long End { get; set; }
         public long Downloaded { get; set; }
+        public long FlushedDownloaded { get; set; }
         public bool Finished { get; set; }
+        public List<SegmentCheckpoint> Checkpoints { get; set; }
     }
 
     public static class MetaStore
@@ -37,14 +62,139 @@ namespace WindowsFormsApp.Download
             return targetPath + Extension;
         }
 
+        public static string ComputeMetaHash(DownloadMeta meta)
+        {
+            if (meta == null) return null;
+            string savedHash = meta.MetaHash;
+            try
+            {
+                meta.MetaHash = null;
+                string canonical = JsonSerializer.Serialize(meta);
+                using (var sha = SHA256.Create())
+                {
+                    return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(canonical)))
+                        .Replace("-", "").ToLowerInvariant();
+                }
+            }
+            finally
+            {
+                meta.MetaHash = savedHash;
+            }
+        }
+
+        public static bool ValidateStructure(DownloadMeta meta, bool verifyHash = true)
+        {
+            if (meta == null || meta.TotalBytes <= 0 || meta.Segments == null || meta.Segments.Count == 0)
+                return false;
+
+            foreach (var s in meta.Segments)
+            {
+                if (s == null || s.Start < 0 || s.End < s.Start)
+                    return false;
+                long len = s.End - s.Start + 1;
+                if (s.Downloaded < 0 || s.Downloaded > len || s.FlushedDownloaded < 0 || s.FlushedDownloaded > len)
+                    return false;
+            }
+
+            var sorted = meta.Segments.OrderBy(s => s.Start).ToList();
+            if (sorted[0].Start != 0) return false;
+            for (int i = 0; i < sorted.Count - 1; i++)
+            {
+                if (sorted[i].End + 1 != sorted[i + 1].Start)
+                    return false;
+            }
+            if (sorted[sorted.Count - 1].End != meta.TotalBytes - 1) return false;
+
+            if (verifyHash && !string.IsNullOrEmpty(meta.MetaHash))
+            {
+                string computed = ComputeMetaHash(meta);
+                if (!string.Equals(computed, meta.MetaHash, StringComparison.OrdinalIgnoreCase))
+                    return false;
+            }
+            return true;
+        }
+
         public static DownloadMeta Load(string targetPath)
         {
-            string path = PathFor(targetPath);
-            DownloadMeta meta = TryLoadValid(path);
-            if (meta != null) return meta;
+            return LoadWithDiagnostics(targetPath, out _, out _);
+        }
 
-            // Dự phòng: nếu .dlmeta thiếu hoặc hỏng thì thử phục hồi từ .dlmeta.tmp
-            return TryLoadValid(path + ".tmp");
+        /// <summary>
+        /// Đọc cả .dlmeta và .dlmeta.tmp, kiểm tra cấu trúc + MetaHash, chọn phiên bản mới nhất hợp lệ và dọn tệp tạm thừa/hỏng.
+        /// </summary>
+        public static DownloadMeta LoadWithDiagnostics(string targetPath, out string sourceUsed, out bool tmpCleaned)
+        {
+            string path = PathFor(targetPath);
+            string tmp = path + ".tmp";
+            bool tmpExists = File.Exists(tmp);
+            tmpCleaned = false;
+
+            DownloadMeta mainMeta = TryLoadValid(path);
+            DownloadMeta tmpMeta = TryLoadValid(tmp);
+
+            if (mainMeta != null && tmpMeta != null)
+            {
+                long mainBytes = mainMeta.Segments.Sum(s => Math.Max(s.FlushedDownloaded, s.Downloaded));
+                long tmpBytes = tmpMeta.Segments.Sum(s => Math.Max(s.FlushedDownloaded, s.Downloaded));
+                bool tmpIsNewer = tmpMeta.SavedAtUtcTicks > mainMeta.SavedAtUtcTicks
+                    || (tmpMeta.SavedAtUtcTicks == mainMeta.SavedAtUtcTicks && tmpBytes > mainBytes);
+
+                if (tmpIsNewer)
+                {
+                    PromoteTmp(tmp, path);
+                    tmpCleaned = true;
+                    sourceUsed = "dlmeta.tmp (newer)";
+                    return tmpMeta;
+                }
+
+                TryDelete(tmp);
+                tmpCleaned = true;
+                sourceUsed = "dlmeta";
+                return mainMeta;
+            }
+
+            if (mainMeta != null)
+            {
+                if (tmpExists)
+                {
+                    TryDelete(tmp);
+                    tmpCleaned = true;
+                }
+                sourceUsed = "dlmeta";
+                return mainMeta;
+            }
+
+            if (tmpMeta != null)
+            {
+                PromoteTmp(tmp, path);
+                tmpCleaned = true;
+                sourceUsed = "dlmeta.tmp (recovered)";
+                return tmpMeta;
+            }
+
+            sourceUsed = "corrupt_or_missing";
+            return null;
+        }
+
+        private static void PromoteTmp(string tmp, string path)
+        {
+            try
+            {
+                if (File.Exists(path)) File.Replace(tmp, path, null);
+                else File.Move(tmp, path);
+            }
+            catch { }
+        }
+
+        private static void TryDelete(string filePath)
+        {
+            try { if (File.Exists(filePath)) File.Delete(filePath); } catch { }
+        }
+
+        private static DownloadMeta CloneMeta(DownloadMeta src)
+        {
+            if (src == null) return null;
+            return JsonSerializer.Deserialize<DownloadMeta>(JsonSerializer.Serialize(src));
         }
 
         private static DownloadMeta TryLoadValid(string filePath)
@@ -53,19 +203,7 @@ namespace WindowsFormsApp.Download
             {
                 if (!File.Exists(filePath)) return null;
                 DownloadMeta meta = JsonSerializer.Deserialize<DownloadMeta>(File.ReadAllText(filePath, Encoding.UTF8));
-                if (meta != null &&
-                    meta.TotalBytes > 0 &&
-                    meta.Segments != null &&
-                    meta.Segments.Count > 0 &&
-                    meta.Segments.All(s => s != null &&
-                                           s.Start >= 0 &&
-                                           s.End >= s.Start &&
-                                           s.Downloaded >= 0 &&
-                                           s.Downloaded <= (s.End - s.Start + 1)))
-                {
-                    return meta;
-                }
-                return null;
+                return ValidateStructure(meta, verifyHash: true) ? meta : null;
             }
             catch
             {
@@ -73,11 +211,225 @@ namespace WindowsFormsApp.Download
             }
         }
 
-        /// <summary>Ghi nguyên tử: ghi ra file tạm kèm Flush(true)/WriteThrough rồi thay thế, tránh meta bị cắt dở khi app crash.</summary>
+        /// <summary>
+        /// Đối chiếu hai nguồn metadata (.dlmeta và SQLite segments_json) với dữ liệu thực tế trên đĩa.
+        /// Chọn nguồn có lượng byte ĐÃ XÁC MINH trên đĩa lớn nhất (ưu tiên .dlmeta nếu ngang nhau).
+        /// </summary>
+        public static DownloadMeta ReconcileWithSqlite(
+            string targetPath,
+            DownloadMeta fileMeta,
+            string sqliteSegmentsJson,
+            string url,
+            RemoteFileInfo info,
+            int threads,
+            out string chosenSource,
+            out ResumeVerificationReport chosenReport)
+        {
+            DownloadMeta fileCandidate = null;
+            ResumeVerificationReport fileReport = null;
+            if (fileMeta != null && ValidateStructure(fileMeta, verifyHash: true))
+            {
+                fileCandidate = CloneMeta(fileMeta);
+                fileReport = VerifyAndRewindForResume(targetPath, fileCandidate);
+            }
+
+            DownloadMeta sqliteCandidate = null;
+            ResumeVerificationReport sqliteReport = null;
+            if (!string.IsNullOrWhiteSpace(sqliteSegmentsJson) && info != null && info.Length > 0)
+            {
+                try
+                {
+                    var segs = JsonSerializer.Deserialize<List<SegmentMeta>>(sqliteSegmentsJson);
+                    var tmpMeta = new DownloadMeta
+                    {
+                        Url = url,
+                        RemoteUrl = info.Url,
+                        TotalBytes = info.Length,
+                        ETag = info.ETag,
+                        LastModified = info.LastModified,
+                        Threads = threads,
+                        CleanShutdown = false,
+                        Segments = segs
+                    };
+                    if (ValidateStructure(tmpMeta, verifyHash: false))
+                    {
+                        sqliteCandidate = tmpMeta;
+                        sqliteReport = VerifyAndRewindForResume(targetPath, sqliteCandidate);
+                    }
+                }
+                catch { }
+            }
+
+            if (fileCandidate != null && sqliteCandidate != null)
+            {
+                if (sqliteReport.TotalVerifiedBytes > fileReport.TotalVerifiedBytes)
+                {
+                    chosenSource = "sqlite";
+                    chosenReport = sqliteReport;
+                    try { Save(targetPath, sqliteCandidate); } catch { }
+                    return sqliteCandidate;
+                }
+                chosenSource = "dlmeta";
+                chosenReport = fileReport;
+                return fileCandidate;
+            }
+
+            if (fileCandidate != null)
+            {
+                chosenSource = "dlmeta";
+                chosenReport = fileReport;
+                return fileCandidate;
+            }
+
+            if (sqliteCandidate != null)
+            {
+                chosenSource = "sqlite";
+                chosenReport = sqliteReport;
+                try { Save(targetPath, sqliteCandidate); } catch { }
+                return sqliteCandidate;
+            }
+
+            chosenSource = "none";
+            chosenReport = null;
+            return null;
+        }
+
+        /// <summary>
+        /// Xác minh lại dữ liệu thực tế trên đĩa trước khi Resume bằng mốc FlushedDownloaded và SHA-256 checkpoint.
+        /// Nếu metadata đi trước dữ liệu hoặc vùng đuôi bị hỏng (ví dụ sau crash/mất điện), tự động tua lùi về mốc an toàn gần nhất.
+        /// </summary>
+        public static ResumeVerificationReport VerifyAndRewindForResume(string targetPath, DownloadMeta meta)
+        {
+            var report = new ResumeVerificationReport
+            {
+                WasCleanShutdown = meta != null && meta.CleanShutdown
+            };
+            if (meta == null || meta.Segments == null || !File.Exists(targetPath))
+                return report;
+
+            using (var fs = new FileStream(targetPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                long fileLen = fs.Length;
+                foreach (var seg in meta.Segments)
+                {
+                    if (seg == null) continue;
+                    long segLen = seg.End - seg.Start + 1;
+                    long claimed = Math.Max(0, Math.Min(seg.Downloaded, segLen));
+                    report.TotalClaimedBytes += claimed;
+
+                    if (claimed <= 0)
+                    {
+                        seg.Downloaded = 0;
+                        seg.FlushedDownloaded = 0;
+                        seg.Finished = false;
+                        continue;
+                    }
+
+                    long safeUpper = seg.FlushedDownloaded > 0
+                        ? Math.Min(claimed, seg.FlushedDownloaded)
+                        : (meta.CleanShutdown ? claimed : 0);
+
+                    long verified = 0;
+                    bool hadMismatch = false;
+
+                    if (seg.Checkpoints != null && seg.Checkpoints.Count > 0)
+                    {
+                        var candidates = seg.Checkpoints
+                            .Where(cp => cp != null
+                                      && cp.Downloaded > 0
+                                      && cp.Downloaded <= safeUpper
+                                      && cp.SampleLength > 0
+                                      && cp.SampleLength <= cp.Downloaded
+                                      && !string.IsNullOrEmpty(cp.Sha256))
+                            .OrderByDescending(cp => cp.Downloaded)
+                            .ToList();
+
+                        foreach (var cp in candidates)
+                        {
+                            long sampleEnd = seg.Start + cp.Downloaded;
+                            long sampleStart = sampleEnd - cp.SampleLength;
+                            if (sampleStart < 0 || sampleEnd > fileLen)
+                            {
+                                hadMismatch = true;
+                                continue;
+                            }
+
+                            var buf = new byte[cp.SampleLength];
+                            fs.Seek(sampleStart, SeekOrigin.Begin);
+                            int totalRead = 0;
+                            while (totalRead < cp.SampleLength)
+                            {
+                                int n = fs.Read(buf, totalRead, cp.SampleLength - totalRead);
+                                if (n <= 0) break;
+                                totalRead += n;
+                            }
+
+                            if (totalRead != cp.SampleLength)
+                            {
+                                hadMismatch = true;
+                                continue;
+                            }
+
+                            string actualHash;
+                            using (var sha = SHA256.Create())
+                            {
+                                actualHash = BitConverter.ToString(sha.ComputeHash(buf)).Replace("-", "").ToLowerInvariant();
+                            }
+
+                            if (string.Equals(actualHash, cp.Sha256, StringComparison.OrdinalIgnoreCase))
+                            {
+                                verified = cp.Downloaded;
+                                break;
+                            }
+                            hadMismatch = true;
+                        }
+                    }
+                    else
+                    {
+                        if (meta.CleanShutdown && safeUpper > 0 && seg.Start + safeUpper <= fileLen)
+                            verified = safeUpper;
+                        else
+                            verified = 0;
+                    }
+
+                    verified = Math.Max(0, Math.Min(verified, segLen));
+
+                    if (hadMismatch)
+                        report.HashMismatchSegments++;
+
+                    if (verified < claimed)
+                    {
+                        seg.Downloaded = verified;
+                        seg.FlushedDownloaded = verified;
+                        seg.Finished = false;
+                        if (seg.Checkpoints != null)
+                        {
+                            seg.Checkpoints = seg.Checkpoints
+                                .Where(cp => cp != null && cp.Downloaded <= verified)
+                                .ToList();
+                        }
+                        report.RewoundSegments++;
+                        report.TotalRewoundBytes += (claimed - verified);
+                    }
+                    else if (seg.FlushedDownloaded < verified)
+                    {
+                        seg.FlushedDownloaded = verified;
+                    }
+
+                    report.TotalVerifiedBytes += seg.Downloaded;
+                }
+            }
+
+            return report;
+        }
+
+        /// <summary>Ghi nguyên tử: gán timestamp + SHA-256 MetaHash, ghi ra file tạm kèm Flush(true)/WriteThrough rồi thay thế.</summary>
         public static void Save(string targetPath, DownloadMeta meta)
         {
             string path = PathFor(targetPath);
             string tmp = path + ".tmp";
+            meta.SavedAtUtcTicks = DateTime.UtcNow.Ticks;
+            meta.MetaHash = ComputeMetaHash(meta);
             byte[] jsonBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(meta));
             using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
             {

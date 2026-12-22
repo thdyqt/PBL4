@@ -24,6 +24,16 @@ namespace WindowsFormsApp.Download
     }
 
     /// <summary>
+    /// Ngoại lệ khi tệp nguồn trên máy chủ thay đổi phiên bản/kích thước hoặc phá vỡ hợp đồng Range giữa chừng
+    /// (HTTP 200 thay vì 206, HTTP 416, lệch Content-Range Length, đổi ETag/Last-Modified).
+    /// Tác vụ buộc phải hủy dữ liệu tải dở và xóa metadata để tránh ghép hai phiên bản tệp khác nhau.
+    /// </summary>
+    public sealed class SourceChangedException : DownloadException
+    {
+        public SourceChangedException(string message) : base(message) { }
+    }
+
+    /// <summary>
     /// Lỗi dung lượng ổ đĩa: ổ đích không đủ chỗ (kèm đề xuất đổi ổ khác) hoặc tất cả ổ đều gần đầy (huỷ tải).
     /// </summary>
     public class DiskSpaceException : DownloadException

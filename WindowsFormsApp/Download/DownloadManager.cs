@@ -296,7 +296,7 @@ namespace WindowsFormsApp.Download
             string target;
             lock (_targetLock)
             {
-                target = ResolveTarget(folder, info, url, ranges, out resume);
+                target = ResolveTarget(taskId, folder, info, url, ranges, out resume);
                 _activeTargets.Add(target);
                 if (!File.Exists(target))
                 {
@@ -324,7 +324,7 @@ namespace WindowsFormsApp.Download
                 segments = resume.Select(m =>
                 {
                     var s = new Segment(m.Index, m.Start, m.End);
-                    s.Restore(m.Downloaded, m.Finished);
+                    s.Restore(m.Downloaded, m.Finished, m.FlushedDownloaded, m.Checkpoints);
                     return s;
                 }).ToList();
             }
@@ -354,7 +354,7 @@ namespace WindowsFormsApp.Download
             }
         }
 
-        private string ResolveTarget(string folder, RemoteFileInfo info, string url, bool ranges, out List<SegmentMeta> resume)
+        private string ResolveTarget(string taskId, string folder, RemoteFileInfo info, string url, bool ranges, out List<SegmentMeta> resume)
         {
             resume = null;
             string name = info.FileName;
@@ -372,18 +372,48 @@ namespace WindowsFormsApp.Download
                     continue;
                 }
 
-                // 2. Nếu file trên đĩa đã tồn tại: không ghi đè, tạo bản sao (trừ trường hợp khôi phục file dở dang có .dlmeta hợp lệ)
+                // 2. Nếu file trên đĩa đã tồn tại: không ghi đè, tạo bản sao (trừ trường hợp khôi phục file dở dang có .dlmeta hoặc SQLite hợp lệ)
                 if (File.Exists(candidate))
                 {
-                    if (ranges && File.Exists(MetaStore.PathFor(candidate)))
+                    if (ranges && new FileInfo(candidate).Length == info.Length)
                     {
-                        DownloadMeta meta = MetaStore.Load(candidate);
-                        if (meta != null && meta.Segments != null && meta.Segments.Count > 0
-                            && MetaMatches(meta, url, info)
-                            && new FileInfo(candidate).Length == info.Length)
+                        DownloadMeta fileMeta = null;
+                        if (File.Exists(MetaStore.PathFor(candidate)) || File.Exists(MetaStore.PathFor(candidate) + ".tmp"))
                         {
-                            resume = meta.Segments;
-                            return candidate;
+                            var loaded = MetaStore.Load(candidate);
+                            if (loaded != null && MetaMatches(loaded, url, info))
+                                fileMeta = loaded;
+                        }
+
+                        string sqliteSegs = null;
+                        int threads = 4;
+                        try
+                        {
+                            if (!string.IsNullOrEmpty(taskId) && !string.IsNullOrEmpty(DatabaseHelper.DbPath))
+                            {
+                                var rec = DatabaseHelper.GetById(taskId);
+                                if (rec != null
+                                    && string.Equals(rec.TargetPath, candidate, StringComparison.OrdinalIgnoreCase)
+                                    && rec.TotalBytes == info.Length
+                                    && string.Equals(rec.SourceUrl, url, StringComparison.Ordinal)
+                                    && (string.IsNullOrEmpty(info.ETag) || string.IsNullOrEmpty(rec.ETag) || string.Equals(rec.ETag, info.ETag, StringComparison.Ordinal))
+                                    && !string.IsNullOrEmpty(rec.SegmentsJson))
+                                {
+                                    sqliteSegs = rec.SegmentsJson;
+                                    threads = rec.Threads > 0 ? rec.Threads : 4;
+                                }
+                            }
+                        }
+                        catch { }
+
+                        if (fileMeta != null || !string.IsNullOrEmpty(sqliteSegs))
+                        {
+                            DownloadMeta winner = MetaStore.ReconcileWithSqlite(candidate, fileMeta, sqliteSegs, url, info, threads, out _, out _);
+                            if (winner != null && winner.Segments != null && winner.Segments.Count > 0)
+                            {
+                                resume = winner.Segments;
+                                return candidate;
+                            }
                         }
                     }
                     // Tệp đã tồn tại (hoàn thành hoặc không thể resume) -> tạo bản sao mới
@@ -391,7 +421,7 @@ namespace WindowsFormsApp.Download
                 }
 
                 // 3. Nếu file chưa tồn tại cả dữ liệu lẫn meta -> chọn candidate này
-                if (!File.Exists(MetaStore.PathFor(candidate)))
+                if (!File.Exists(MetaStore.PathFor(candidate)) && !File.Exists(MetaStore.PathFor(candidate) + ".tmp"))
                     return candidate;
             }
         }

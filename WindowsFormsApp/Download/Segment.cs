@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 
 namespace WindowsFormsApp.Download
@@ -14,6 +15,9 @@ namespace WindowsFormsApp.Download
         private readonly object _lock = new object();
         private long _end;
         private long _downloaded;
+        private long _inFlight;
+        private long _flushedDownloaded;
+        private readonly List<SegmentCheckpoint> _checkpoints = new List<SegmentCheckpoint>();
         private int _finished;
 
         public Segment(int index, long start, long end)
@@ -38,6 +42,53 @@ namespace WindowsFormsApp.Download
 
         public long Downloaded => Interlocked.Read(ref _downloaded);
         public long NextByte => Start + Downloaded;
+        public long FlushedDownloaded { get { lock (_lock) return _flushedDownloaded; } }
+
+        public List<SegmentCheckpoint> GetCheckpointsSnapshot()
+        {
+            lock (_lock)
+            {
+                return _checkpoints
+                    .Select(c => new SegmentCheckpoint
+                    {
+                        Downloaded = c.Downloaded,
+                        SampleLength = c.SampleLength,
+                        Sha256 = c.Sha256
+                    })
+                    .ToList();
+            }
+        }
+
+        /// <summary>
+        /// Ghi nhận mốc byte đã được flush bền vững xuống đĩa kèm mã băm SHA-256 của vùng đuôi sample.
+        /// </summary>
+        public void RecordFlushCheckpoint(long flushedDownloaded, int sampleLength, string sha256)
+        {
+            lock (_lock)
+            {
+                if (flushedDownloaded > _flushedDownloaded)
+                    _flushedDownloaded = flushedDownloaded;
+
+                if (sampleLength > 0 && !string.IsNullOrEmpty(sha256))
+                {
+                    int idx = _checkpoints.FindIndex(c => c.Downloaded == flushedDownloaded);
+                    var cp = new SegmentCheckpoint
+                    {
+                        Downloaded = flushedDownloaded,
+                        SampleLength = sampleLength,
+                        Sha256 = sha256
+                    };
+                    if (idx >= 0) _checkpoints[idx] = cp;
+                    else _checkpoints.Add(cp);
+
+                    if (_checkpoints.Count > 16)
+                    {
+                        _checkpoints.Sort((a, b) => a.Downloaded.CompareTo(b.Downloaded));
+                        _checkpoints.RemoveAt(0);
+                    }
+                }
+            }
+        }
 
         public long Remaining
         {
@@ -45,7 +96,8 @@ namespace WindowsFormsApp.Download
             {
                 lock (_lock)
                 {
-                    long rem = _end - NextByte + 1;
+                    long safeNext = Start + Interlocked.Read(ref _downloaded) + _inFlight;
+                    long rem = _end - safeNext + 1;
                     return rem > 0 ? rem : 0;
                 }
             }
@@ -62,10 +114,73 @@ namespace WindowsFormsApp.Download
             Interlocked.Add(ref _downloaded, bytes);
         }
 
-        public void Restore(long downloaded, bool finished)
+        public void Restore(long downloaded, bool finished, long flushedDownloaded = -1, List<SegmentCheckpoint> checkpoints = null)
         {
-            Interlocked.Exchange(ref _downloaded, downloaded);
-            Finished = finished;
+            lock (_lock)
+            {
+                _inFlight = 0;
+                Interlocked.Exchange(ref _downloaded, downloaded);
+                _flushedDownloaded = flushedDownloaded >= 0 ? flushedDownloaded : downloaded;
+                Finished = finished;
+                _checkpoints.Clear();
+                if (checkpoints != null)
+                {
+                    foreach (var cp in checkpoints)
+                    {
+                        if (cp != null && cp.Downloaded <= downloaded)
+                        {
+                            _checkpoints.Add(new SegmentCheckpoint
+                            {
+                                Downloaded = cp.Downloaded,
+                                SampleLength = cp.SampleLength,
+                                Sha256 = cp.Sha256
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// Giữ chỗ an toàn trước khi ghi dữ liệu xuống đĩa để TrySplit không cắt vào vùng byte đang ghi dở.
+        /// </summary>
+        public int BeginWrite(int requestedBytes)
+        {
+            lock (_lock)
+            {
+                long avail = _end - (Start + Interlocked.Read(ref _downloaded)) + 1;
+                if (avail <= 0 || requestedBytes <= 0)
+                {
+                    _inFlight = 0;
+                    return 0;
+                }
+                int allowed = (int)Math.Min(requestedBytes, avail);
+                _inFlight = allowed;
+                return allowed;
+            }
+        }
+
+        /// <summary>
+        /// Chốt số byte đã ghi xong xuống đĩa và giải phóng vùng giữ chỗ _inFlight.
+        /// </summary>
+        public void CommitWrite(int writtenBytes)
+        {
+            lock (_lock)
+            {
+                Interlocked.Add(ref _downloaded, writtenBytes);
+                _inFlight = 0;
+            }
+        }
+
+        /// <summary>
+        /// Hủy vùng giữ chỗ _inFlight khi thao tác ghi đĩa phát sinh ngoại lệ hoặc bị hủy.
+        /// </summary>
+        public void CancelWrite()
+        {
+            lock (_lock)
+            {
+                _inFlight = 0;
+            }
         }
 
         /// <summary>
@@ -85,16 +200,16 @@ namespace WindowsFormsApp.Download
                     return false;
                 }
 
-                long next = Start + Interlocked.Read(ref _downloaded);
-                long remaining = _end - next + 1;
-                if (remaining < minSplitSize)
+                long safeNext = Start + Interlocked.Read(ref _downloaded) + _inFlight;
+                long remaining = _end - safeNext + 1;
+                if (remaining < minSplitSize || remaining < 2)
                 {
                     newSegment = null;
                     return false;
                 }
 
                 long half = remaining / 2;
-                long splitPoint = next + half;
+                long splitPoint = safeNext + half;
                 long oldEnd = _end;
 
                 // Thu hẹp phân đoạn hiện tại

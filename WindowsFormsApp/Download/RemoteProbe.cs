@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
@@ -57,6 +57,17 @@ namespace WindowsFormsApp.Download
             return probe;
         }
 
+        /// <summary>
+        /// Trả về true nếu phản hồi sử dụng Content-Encoding khác identity (vd: gzip/br/deflate).
+        /// Khi nội dung bị nén trên đường truyền, phạm vi byte HTTP Range không tương ứng 1:1 với byte tệp gốc.
+        /// </summary>
+        public static bool HasNonIdentityEncoding(HttpResponseMessage resp)
+        {
+            if (resp?.Content?.Headers?.ContentEncoding == null) return false;
+            return resp.Content.Headers.ContentEncoding.Any(
+                enc => !string.IsNullOrWhiteSpace(enc) && !string.Equals(enc.Trim(), "identity", StringComparison.OrdinalIgnoreCase));
+        }
+
         private static async Task<RemoteFileInfo> ProbeAsync(HttpClient http, HttpMethod method, string url, CancellationToken ct)
         {
             var req = new HttpRequestMessage(method, url);
@@ -87,8 +98,16 @@ namespace WindowsFormsApp.Download
                     ? resp.RequestMessage.RequestUri.ToString()
                     : url;
 
+                bool hasEncodedBody = HasNonIdentityEncoding(resp);
                 ContentRangeHeaderValue cr = resp.Content.Headers.ContentRange;
-                if (code == 206 && cr != null && cr.Length.HasValue)
+                if (code == 206
+                    && cr != null
+                    && string.Equals(cr.Unit, "bytes", StringComparison.OrdinalIgnoreCase)
+                    && cr.From == 0
+                    && cr.To == 0
+                    && cr.Length.HasValue
+                    && cr.Length.Value > 0
+                    && !hasEncodedBody)
                 {
                     info.Length = cr.Length.Value;
                     info.SupportsRanges = true;
@@ -97,7 +116,9 @@ namespace WindowsFormsApp.Download
                 {
                     info.Length = resp.Content.Headers.ContentLength ?? -1;
                     // Với GET mà server trả 200 nghĩa là nó bỏ qua Range -> không hỗ trợ
-                    info.SupportsRanges = method == HttpMethod.Head
+                    // Với Content-Encoding khác identity -> không an toàn để chia đoạn byte
+                    info.SupportsRanges = !hasEncodedBody
+                        && method == HttpMethod.Head
                         && resp.Headers.AcceptRanges.Contains("bytes", StringComparer.OrdinalIgnoreCase);
                 }
 

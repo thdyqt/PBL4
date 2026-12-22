@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -22,6 +23,8 @@ namespace WindowsFormsApp.Download
     {
         private const int BufferSize = 81920;
         private const int MaxRetries = 5;
+        private const long FlushCheckpointIntervalBytes = 2 * 1024 * 1024; // Flush(true) + SHA-256 checkpoint mỗi 2 MB
+        private const int CheckpointSampleBytes = 65536;                   // 64 KB đuôi mỗi checkpoint
 
         // public static để có thể chỉnh khi kiểm thử (ví dụ đặt 5000 để thấy phát hiện treo nhanh hơn)
         public static int StallTimeoutMs = 30000;   // 30 s không nhận được byte nào -> coi là treo
@@ -177,7 +180,7 @@ namespace WindowsFormsApp.Download
         {
             Pause();
             try { _runTask.Wait(2000); } catch { }
-            SaveMetaSafe();
+            SaveMetaSafe(cleanShutdown: true);
         }
 
         // ------------------------------------------------------------------ vòng chạy chính
@@ -231,17 +234,31 @@ namespace WindowsFormsApp.Download
                 if (ct.IsCancellationRequested)
                 {
                     // Pause hoặc Cancel: trạng thái đã được đặt bởi Pause()/CancelAsync()
-                    SaveMetaSafe();
+                    SaveMetaSafe(cleanShutdown: true);
                     return;
                 }
                 Exception real = _firstError ?? ex;
-                lock (_sync)
+                if (real is SourceChangedException)
                 {
-                    State = DownloadState.Failed;
-                    Error = Describe(real);
-                    _speed = 0;
+                    ResetInconsistentState();
+                    lock (_sync)
+                    {
+                        State = DownloadState.Failed;
+                        Error = Describe(real);
+                        _speed = 0;
+                    }
+                    // Không gọi SaveMetaSafe(): tránh ghi lại metadata sai phiên bản.
                 }
-                SaveMetaSafe();
+                else
+                {
+                    lock (_sync)
+                    {
+                        State = DownloadState.Failed;
+                        Error = Describe(real);
+                        _speed = 0;
+                    }
+                    SaveMetaSafe();
+                }
             }
             RaiseChanged();
         }
@@ -447,14 +464,14 @@ namespace WindowsFormsApp.Download
                     try
                     {
                         long got = await PumpAsync(resp, fs, seg, ct).ConfigureAwait(false);
-                        fs.Flush(true);
+                        FlushAndCheckpoint(fs, seg);
                         flushed = true;
                     }
                     finally
                     {
                         if (!flushed)
                         {
-                            try { fs.Flush(true); } catch { }
+                            try { FlushAndCheckpoint(fs, seg); } catch { }
                         }
                     }
                 }
@@ -471,21 +488,49 @@ namespace WindowsFormsApp.Download
             }
         }
 
+        private void ResetInconsistentState()
+        {
+            lock (_metaLock)
+            {
+                try { if (File.Exists(TargetPath)) File.Delete(TargetPath); } catch { }
+                MetaStore.Delete(TargetPath);
+            }
+            lock (_segmentsLock)
+            {
+                if (Segments != null)
+                {
+                    foreach (var s in Segments)
+                    {
+                        s.Restore(0, false, 0, null);
+                    }
+                }
+            }
+            Interlocked.Exchange(ref _downloaded, 0);
+        }
+
         private void ApplyIfRange(HttpRequestMessage req)
         {
-            // If-Range: nếu file trên server đã đổi, server trả 200 (cả file) thay vì 206
-            // -> ta phát hiện được và không ghép nhầm dữ liệu của hai phiên bản file.
-            if (!string.IsNullOrEmpty(ETag))
-                req.Headers.IfRange = new RangeConditionHeaderValue(new EntityTagHeaderValue(ETag));
+            // If-Range: chỉ gửi strong ETag (RFC 7233), nếu yếu hoặc không có thì dùng Last-Modified.
+            // Nếu file trên server đã đổi, server trả 200 (cả file) thay vì 206.
+            if (!string.IsNullOrEmpty(ETag)
+                && EntityTagHeaderValue.TryParse(ETag, out EntityTagHeaderValue parsedEtag)
+                && !parsedEtag.IsWeak)
+            {
+                req.Headers.IfRange = new RangeConditionHeaderValue(parsedEtag);
+            }
             else if (LastModified.HasValue)
+            {
                 req.Headers.IfRange = new RangeConditionHeaderValue(LastModified.Value);
+            }
         }
 
         private void ValidateRangeResponse(HttpResponseMessage resp, long start, long end)
         {
             int code = (int)resp.StatusCode;
             if (code == 200)
-                throw new DownloadException("Máy chủ trả về toàn bộ tệp (HTTP 200) thay vì một phân đoạn: tệp đã thay đổi hoặc server không hỗ trợ Range.");
+                throw new SourceChangedException("Máy chủ trả về toàn bộ tệp (HTTP 200) thay vì một phân đoạn: tệp nguồn đã thay đổi hoặc máy chủ không hỗ trợ Range. Dữ liệu tải dở đã được hủy để tránh ghép sai phiên bản.");
+            if (code == 416)
+                throw new SourceChangedException("Phạm vi byte yêu cầu vượt quá giới hạn tệp trên máy chủ (HTTP 416 Range Not Satisfiable): kích thước tệp nguồn đã thay đổi. Dữ liệu tải dở đã được hủy để tránh lỗi tệp.");
             if (code != 206)
             {
                 if (code == 408 || code == 429 || code >= 500)
@@ -493,11 +538,40 @@ namespace WindowsFormsApp.Download
                 throw new DownloadException("Máy chủ trả về lỗi HTTP " + code + " (" + resp.ReasonPhrase + ").");
             }
 
+            if (RemoteProbe.HasNonIdentityEncoding(resp))
+                throw new DownloadException("Máy chủ trả về Content-Encoding không phải identity: không an toàn để tải và ghi theo từng phân đoạn byte.");
+
             ContentRangeHeaderValue cr = resp.Content.Headers.ContentRange;
-            if (cr == null || !cr.From.HasValue || !cr.To.HasValue || cr.From.Value != start || cr.To.Value != end)
-                throw new DownloadException("Máy chủ trả về phạm vi byte không khớp với yêu cầu.");
+            if (cr == null
+                || !string.Equals(cr.Unit, "bytes", StringComparison.OrdinalIgnoreCase)
+                || !cr.From.HasValue
+                || !cr.To.HasValue
+                || cr.From.Value != start
+                || cr.To.Value != end)
+            {
+                throw new DownloadException("Máy chủ trả về phạm vi byte (Content-Range) không khớp với yêu cầu.");
+            }
             if (cr.Length.HasValue && cr.Length.Value != TotalBytes)
-                throw new DownloadException("Kích thước tệp trên máy chủ đã thay đổi.");
+                throw new SourceChangedException("Tổng kích thước tệp trên máy chủ đã thay đổi trong quá trình tải. Dữ liệu tải dở đã được hủy để tránh ghép sai phiên bản.");
+
+            long expectedLen = end - start + 1;
+            if (resp.Content.Headers.ContentLength.HasValue && resp.Content.Headers.ContentLength.Value != expectedLen)
+                throw new DownloadException("Độ dài dữ liệu (Content-Length) của phản hồi 206 không khớp với phạm vi phân đoạn yêu cầu.");
+
+            // Phòng vệ khi máy chủ bỏ qua If-Range nhưng vẫn gửi ETag/Last-Modified mới trên phản hồi 206
+            if (!string.IsNullOrEmpty(ETag)
+                && resp.Headers.ETag != null
+                && !resp.Headers.ETag.IsWeak
+                && !string.Equals(resp.Headers.ETag.Tag, ETag, StringComparison.Ordinal))
+            {
+                throw new SourceChangedException("Mã định danh phiên bản (ETag) của tệp nguồn đã thay đổi trong quá trình tải. Dữ liệu tải dở đã được hủy để tránh ghép hai phiên bản khác nhau.");
+            }
+            if (LastModified.HasValue
+                && resp.Content.Headers.LastModified.HasValue
+                && resp.Content.Headers.LastModified.Value != LastModified.Value)
+            {
+                throw new SourceChangedException("Thời điểm chỉnh sửa (Last-Modified) của tệp nguồn đã thay đổi trong quá trình tải. Dữ liệu tải dở đã được hủy để tránh ghép hai phiên bản khác nhau.");
+            }
         }
 
         // ------------------------------------------------------------------ dự phòng 1 luồng
@@ -562,6 +636,39 @@ namespace WindowsFormsApp.Download
         /// (hoặc dừng sớm nếu seg.End bị thu hẹp do luồng khác cắt đôi - Dynamic Segment Splitting).
         /// Trả về số byte đã ghi. Cập nhật bộ đếm SAU khi ghi xong.
         /// </summary>
+        private void FlushAndCheckpoint(FileStream fs, Segment seg)
+        {
+            fs.Flush(true);
+            if (seg == null) return;
+
+            long flushed = seg.Downloaded;
+            if (flushed <= 0) return;
+
+            int sampleLen = (int)Math.Min(CheckpointSampleBytes, flushed);
+            long offset = seg.Start + flushed - sampleLen;
+            var sample = new byte[sampleLen];
+
+            using (var rfs = new FileStream(TargetPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                rfs.Seek(offset, SeekOrigin.Begin);
+                int totalRead = 0;
+                while (totalRead < sampleLen)
+                {
+                    int n = rfs.Read(sample, totalRead, sampleLen - totalRead);
+                    if (n <= 0) break;
+                    totalRead += n;
+                }
+                if (totalRead != sampleLen) return;
+            }
+
+            string hash;
+            using (var sha = SHA256.Create())
+            {
+                hash = BitConverter.ToString(sha.ComputeHash(sample)).Replace("-", "").ToLowerInvariant();
+            }
+            seg.RecordFlushCheckpoint(flushed, sampleLen, hash);
+        }
+
         private async Task<long> PumpAsync(HttpResponseMessage resp, Stream dest, Segment seg, CancellationToken ct)
         {
             using (var stall = CancellationTokenSource.CreateLinkedTokenSource(ct))
@@ -570,6 +677,7 @@ namespace WindowsFormsApp.Download
             {
                 var buffer = new byte[BufferSize];
                 long total = 0;
+                long bytesSinceFlush = 0;
                 try
                 {
                     while (true)
@@ -596,12 +704,39 @@ namespace WindowsFormsApp.Download
                         }
 
                         if (_limiter != null) await _limiter.WaitAsync(n, ct).ConfigureAwait(false);
-                        await dest.WriteAsync(buffer, 0, n, ct).ConfigureAwait(false);
-
-                        if (seg != null) seg.Add(n);
-                        Interlocked.Add(ref _downloaded, n);
-                        total += n;
-                        if (seg != null && seg.NextByte > seg.End) break;
+                        if (seg != null)
+                        {
+                            int allowed = seg.BeginWrite(n);
+                            if (allowed <= 0) break;
+                            try
+                            {
+                                await dest.WriteAsync(buffer, 0, allowed, ct).ConfigureAwait(false);
+                                seg.CommitWrite(allowed);
+                            }
+                            catch
+                            {
+                                seg.CancelWrite();
+                                throw;
+                            }
+                            Interlocked.Add(ref _downloaded, allowed);
+                            total += allowed;
+                            if (dest is FileStream dfs)
+                            {
+                                bytesSinceFlush += allowed;
+                                if (bytesSinceFlush >= FlushCheckpointIntervalBytes)
+                                {
+                                    FlushAndCheckpoint(dfs, seg);
+                                    bytesSinceFlush = 0;
+                                }
+                            }
+                            if (seg.NextByte > seg.End) break;
+                        }
+                        else
+                        {
+                            await dest.WriteAsync(buffer, 0, n, ct).ConfigureAwait(false);
+                            Interlocked.Add(ref _downloaded, n);
+                            total += n;
+                        }
                     }
                 }
                 catch (Exception) when (ct.IsCancellationRequested)
@@ -663,7 +798,7 @@ namespace WindowsFormsApp.Download
 
         // ------------------------------------------------------------------ khâu 6: lưu/khôi phục tiến độ
 
-        public void SaveMetaSafe()
+        public void SaveMetaSafe(bool cleanShutdown = false)
         {
             if (!SupportsRanges) return;
             lock (_metaLock)
@@ -680,7 +815,9 @@ namespace WindowsFormsApp.Download
                             Start = s.Start,
                             End = s.End,
                             Downloaded = s.Downloaded,
-                            Finished = s.Finished
+                            FlushedDownloaded = s.FlushedDownloaded,
+                            Finished = s.Finished,
+                            Checkpoints = s.GetCheckpointsSnapshot()
                         }).ToList();
                     }
 
@@ -692,6 +829,7 @@ namespace WindowsFormsApp.Download
                         ETag = ETag,
                         LastModified = LastModified,
                         Threads = RequestedThreads,
+                        CleanShutdown = cleanShutdown,
                         Segments = segMetas
                     };
                     MetaStore.Save(TargetPath, meta);
@@ -745,11 +883,13 @@ namespace WindowsFormsApp.Download
                         {
                             var metas = Segments.Select(s => new SegmentMeta
                             {
-                                Index      = s.Index,
-                                Start      = s.Start,
-                                End        = s.End,
-                                Downloaded = s.Downloaded,
-                                Finished   = s.Finished
+                                Index             = s.Index,
+                                Start             = s.Start,
+                                End               = s.End,
+                                Downloaded        = s.Downloaded,
+                                FlushedDownloaded = s.FlushedDownloaded,
+                                Finished          = s.Finished,
+                                Checkpoints       = s.GetCheckpointsSnapshot()
                             }).ToList();
                             segsMeta = JsonSerializer.Serialize(metas);
                         }
