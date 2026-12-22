@@ -1,10 +1,13 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using WindowsFormsApp.Download;
 
 namespace WindowsFormsApp.IPC
 {
@@ -19,11 +22,27 @@ namespace WindowsFormsApp.IPC
         private CancellationTokenSource _cts;
         private Task _listenTask;
         private bool _disposed;
+        private readonly int _port;
+        private readonly string _prefix;
 
         public const int Port = 8989;
         public static readonly string Prefix = $"http://127.0.0.1:{Port}/";
         public const string SharedAuthToken = "DUT-PBL4-IPC-9F8A7C3E2B1D";
         private const int MaxPayloadBytes = 64 * 1024;
+        private const int MaxUrlLength = 8192;
+
+        public BrowserExtensionServer() : this(Port) { }
+
+        public BrowserExtensionServer(int port)
+        {
+            _port = port;
+            _prefix = $"http://127.0.0.1:{port}/";
+        }
+
+        /// <summary>
+        /// Danh sách Extension ID được phép gọi IPC. Nếu null, lấy từ SettingsManager.Current.AllowedExtensionIds.
+        /// </summary>
+        public IReadOnlyCollection<string> RegisteredExtensionIds { get; set; }
 
         /// <summary>
         /// Sự kiện phát ra khi extension bắt được một liên kết tải mới
@@ -42,16 +61,16 @@ namespace WindowsFormsApp.IPC
             try
             {
                 _listener = new HttpListener();
-                _listener.Prefixes.Add(Prefix);
+                _listener.Prefixes.Add(_prefix);
                 _listener.Start();
 
                 _cts = new CancellationTokenSource();
                 _listenTask = Task.Run(() => ListenLoopAsync(_cts.Token));
-                System.Diagnostics.Debug.WriteLine($"[BrowserExtensionServer] Started on {Prefix}");
+                System.Diagnostics.Debug.WriteLine($"[BrowserExtensionServer] Started on {_prefix}");
             }
             catch (Exception ex)
             {
-                System.Diagnostics.Debug.WriteLine($"[BrowserExtensionServer] Start failed on {Prefix}: {ex.Message}");
+                System.Diagnostics.Debug.WriteLine($"[BrowserExtensionServer] Start failed on {_prefix}: {ex.Message}");
             }
         }
 
@@ -78,23 +97,19 @@ namespace WindowsFormsApp.IPC
             var req = context.Request;
             var res = context.Response;
 
-            // [BẢO MẬT CORS]: Chỉ cho phép Extension và nội bộ loopback, chặn đứng website internet
+            // [BẢO MẬT ORIGIN / CORS]: Phân tích URI chặt chẽ (chặn prefix-bypass) & đối chiếu Extension ID allowlist.
+            // Lưu ý: CORS không phải là cơ chế xác thực danh tính; mọi endpoint nhạy cảm đều bắt buộc thêm X-DUT-Token.
             string origin = req.Headers["Origin"];
             if (!string.IsNullOrEmpty(origin))
             {
-                bool isAllowed = origin.StartsWith("chrome-extension://", StringComparison.OrdinalIgnoreCase) ||
-                                 origin.StartsWith("moz-extension://", StringComparison.OrdinalIgnoreCase) ||
-                                 origin.StartsWith("edge-extension://", StringComparison.OrdinalIgnoreCase) ||
-                                 origin.StartsWith("http://localhost", StringComparison.OrdinalIgnoreCase) ||
-                                 origin.StartsWith("http://127.0.0.1", StringComparison.OrdinalIgnoreCase);
-                if (isAllowed)
+                if (IsOriginAllowed(origin))
                 {
                     res.Headers.Add("Access-Control-Allow-Origin", origin);
                 }
                 else
                 {
                     res.StatusCode = 403;
-                    byte[] errBytes = Encoding.UTF8.GetBytes("{\"error\":\"Forbidden: Cross-origin access denied\"}");
+                    byte[] errBytes = Encoding.UTF8.GetBytes("{\"error\":\"Forbidden: Origin not allowed\"}");
                     await res.OutputStream.WriteAsync(errBytes, 0, errBytes.Length);
                     res.Close();
                     return;
@@ -216,13 +231,18 @@ namespace WindowsFormsApp.IPC
 
                     if (dto != null && !string.IsNullOrWhiteSpace(dto.Url))
                     {
-                        if (!Uri.TryCreate(dto.Url.Trim(), UriKind.Absolute, out Uri parsedUri) ||
+                        string trimmedUrl = dto.Url.Trim();
+                        bool hasControlChars = trimmedUrl.IndexOfAny(new[] { '\r', '\n', '\0' }) >= 0;
+                        if (trimmedUrl.Length > MaxUrlLength ||
+                            hasControlChars ||
+                            !Uri.TryCreate(trimmedUrl, UriKind.Absolute, out Uri parsedUri) ||
+                            string.IsNullOrWhiteSpace(parsedUri.Host) ||
                             (!string.Equals(parsedUri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) &&
                              !string.Equals(parsedUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) &&
                              !string.Equals(parsedUri.Scheme, Uri.UriSchemeFtp, StringComparison.OrdinalIgnoreCase)))
                         {
                             res.StatusCode = 400;
-                            byte[] badUrlBytes = Encoding.UTF8.GetBytes("{\"success\":false,\"error\":\"Invalid URL: only http, https, and ftp schemes are allowed\"}");
+                            byte[] badUrlBytes = Encoding.UTF8.GetBytes("{\"success\":false,\"error\":\"Invalid URL: only well-formed http, https, and ftp URLs are allowed\"}");
                             await res.OutputStream.WriteAsync(badUrlBytes, 0, badUrlBytes.Length);
                             res.Close();
                             return;
@@ -254,12 +274,13 @@ namespace WindowsFormsApp.IPC
                 await res.OutputStream.WriteAsync(notFoundBytes, 0, notFoundBytes.Length);
                 res.Close();
             }
-            catch (Exception ex)
+            catch (Exception)
             {
                 try
                 {
+                    // Không trả nguyên văn ngoại lệ/header/cookie/token ra phản hồi lỗi
                     res.StatusCode = 500;
-                    byte[] errBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { error = ex.Message }));
+                    byte[] errBytes = Encoding.UTF8.GetBytes("{\"success\":false,\"error\":\"Internal server error\"}");
                     await res.OutputStream.WriteAsync(errBytes, 0, errBytes.Length);
                     res.Close();
                 }
@@ -267,9 +288,70 @@ namespace WindowsFormsApp.IPC
             }
         }
 
+        /// <summary>
+        /// Kiểm tra chặt chẽ Origin theo cấu trúc URI (chặn bypass dạng http://localhost.evil.com hoặc http://localhost@evil.com)
+        /// và đối chiếu danh sách Extension ID đã đăng ký nếu có cấu hình.
+        /// </summary>
+        public bool IsOriginAllowed(string origin)
+        {
+            if (string.IsNullOrWhiteSpace(origin)) return false;
+            if (!Uri.TryCreate(origin.Trim(), UriKind.Absolute, out Uri uri)) return false;
+            if (!string.IsNullOrEmpty(uri.UserInfo)) return false;
+
+            string scheme = uri.Scheme.ToLowerInvariant();
+            if (scheme == "http" || scheme == "https")
+            {
+                string host = uri.Host;
+                return string.Equals(host, "127.0.0.1", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase);
+            }
+
+            if (scheme == "chrome-extension" || scheme == "edge-extension" || scheme == "moz-extension")
+            {
+                string extId = uri.Host;
+                if (string.IsNullOrEmpty(extId)) return false;
+                for (int i = 0; i < extId.Length; i++)
+                {
+                    char c = extId[i];
+                    bool valid = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-';
+                    if (!valid) return false;
+                }
+
+                IReadOnlyCollection<string> allowlist = RegisteredExtensionIds;
+                if (allowlist == null)
+                {
+                    try { allowlist = SettingsManager.Current?.AllowedExtensionIds; } catch { }
+                }
+
+                if (allowlist != null && allowlist.Count > 0)
+                {
+                    return allowlist.Any(id => !string.IsNullOrWhiteSpace(id)
+                        && string.Equals(id.Trim(), extId, StringComparison.OrdinalIgnoreCase));
+                }
+                return true;
+            }
+
+            return false;
+        }
+
         private static bool IsAuthorized(HttpListenerRequest req)
         {
-            return string.Equals(req.Headers["X-DUT-Token"], SharedAuthToken, StringComparison.Ordinal);
+            string provided = req.Headers["X-DUT-Token"];
+            return FixedTimeEquals(provided, SharedAuthToken);
+        }
+
+        private static bool FixedTimeEquals(string a, string b)
+        {
+            if (a == null || b == null) return false;
+            byte[] ba = Encoding.UTF8.GetBytes(a);
+            byte[] bb = Encoding.UTF8.GetBytes(b);
+            int diff = ba.Length ^ bb.Length;
+            int min = Math.Min(ba.Length, bb.Length);
+            for (int i = 0; i < min; i++)
+            {
+                diff |= ba[i] ^ bb[i];
+            }
+            return diff == 0;
         }
 
         /// <summary>

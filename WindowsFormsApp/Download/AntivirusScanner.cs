@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -17,7 +18,7 @@ namespace WindowsFormsApp.Download
         public bool ThreatDetected { get; set; }
         public int ExitCode { get; set; }
         /// <summary>"safe" | "threat" | "error" | "not_available" | "scanning"</summary>
-        public string Status { get; set; } = "safe";
+        public string Status { get; set; } = "error";
         public string Message { get; set; }
         public string RawOutput { get; set; }
         public DateTime ScannedAt { get; set; } = DateTime.UtcNow;
@@ -26,7 +27,7 @@ namespace WindowsFormsApp.Download
     /// <summary>
     /// Tích hợp hệ điều hành: Tự động gọi công cụ dòng lệnh của Windows Defender (MpCmdRun.exe)
     /// để quét mã độc tệp sau khi tải về và tính toán băm SHA-256 hoàn tất.
-    /// Lệnh thực thi: "C:\Program Files\Windows Defender\MpCmdRun.exe" -Scan -ScanType 3 -File "duong_dan_file"
+    /// Lệnh thực thi: "C:\Program Files\Windows Defender\MpCmdRun.exe" -Scan -ScanType 3 -File "duong_dan_file" -DisableRemediation
     /// </summary>
     public static class AntivirusScanner
     {
@@ -121,17 +122,19 @@ namespace WindowsFormsApp.Download
             {
                 result.Status = "not_available";
                 result.Message = "Windows Defender không khả dụng trên hệ thống.";
-                result.IsSafe = true; // Không chặn người dùng nếu máy không có Defender
+                result.IsSafe = false; // Không khẳng định an toàn khi chưa quét được
                 return result;
             }
 
-            // Tham số dòng lệnh chính thức: -Scan -ScanType 3 -File "duong_dan_file"
+            // Tham số dòng lệnh chính thức: -Scan -ScanType 3 -File "duong_dan_file" -DisableRemediation
             // ScanType 3 = Custom file scan (quét tệp riêng lẻ)
+            // DisableRemediation = bỏ qua file exclusions, quét archive, không tự xóa/cách ly tệp
+            // và in danh sách mối đe dọa trực tiếp ra stdout (tránh Exit Code 0 do đã remediate).
             string safeFilePath = filePath.Replace("\"", "\\\"");
             var psi = new ProcessStartInfo
             {
                 FileName = exePath,
-                Arguments = $"-Scan -ScanType 3 -File \"{safeFilePath}\"",
+                Arguments = $"-Scan -ScanType 3 -File \"{safeFilePath}\" -DisableRemediation",
                 CreateNoWindow = true,
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
@@ -180,47 +183,9 @@ namespace WindowsFormsApp.Download
 
                     process.WaitForExit();
 
-                    result.ExitCode = process.ExitCode;
+                    int exitCode = process.ExitCode;
                     string fullOutput = (outputBuilder.ToString() + "\n" + errorBuilder.ToString()).Trim();
-                    result.RawOutput = fullOutput;
-
-                    // Phân tích Exit Code của MpCmdRun.exe:
-                    // 0 = Không phát hiện mã độc (No threats found - File an toàn)
-                    // 2 = Phát hiện mối đe dọa (Threat detected)
-                    // 1 hoặc khác = Lỗi quét / Hủy
-                    if (result.ExitCode == 0)
-                    {
-                        result.IsSafe = true;
-                        result.ThreatDetected = false;
-                        result.Status = "safe";
-                        result.Message = "Không phát hiện mối đe dọa trong lần quét hiện tại (Windows Defender)";
-                    }
-                    else if (result.ExitCode == 2)
-                    {
-                        // Kiểm tra nếu output ghi nhận không có threat (edge case)
-                        if (fullOutput.IndexOf("found no threats", StringComparison.OrdinalIgnoreCase) >= 0)
-                        {
-                            result.IsSafe = true;
-                            result.ThreatDetected = false;
-                            result.Status = "safe";
-                            result.Message = "Không phát hiện mối đe dọa trong lần quét hiện tại (Windows Defender)";
-                        }
-                        else
-                        {
-                            result.IsSafe = false;
-                            result.ThreatDetected = true;
-                            result.Status = "threat";
-                            result.Message = "CẢNH BÁO: Phát hiện mối đe dọa mã độc tiềm ẩn (Windows Defender)!";
-                        }
-                    }
-                    else
-                    {
-                        result.IsSafe = false;
-                        result.Status = "error";
-                        result.Message = $"Lỗi khi quét virus (Exit Code: {result.ExitCode})";
-                    }
-
-                    return result;
+                    return InterpretScanOutput(exitCode, fullOutput);
                 }
             }
             catch (OperationCanceledException)
@@ -235,6 +200,120 @@ namespace WindowsFormsApp.Download
                 result.Message = "Lỗi thực thi quét mã độc: " + ex.Message;
                 return result;
             }
+        }
+
+        /// <summary>
+        /// Phân tích chuẩn hóa mã thoát (Exit Code) và nội dung stdout/stderr của MpCmdRun.exe
+        /// nhằm phân biệt chính xác 4 trạng thái: safe | threat | error | not_available.
+        /// Tránh hai bẫy thực tế của MpCmdRun.exe:
+        ///  1) Tệp bị khóa/bỏ qua vẫn trả ExitCode = 0 kèm thông báo "was skipped.".
+        ///  2) Lỗi lệnh hệ thống ("CmdTool: Failed with hr = 0x...") vẫn trả ExitCode = 2.
+        /// </summary>
+        public static AntivirusScanResult InterpretScanOutput(int exitCode, string rawOutput)
+        {
+            string output = (rawOutput ?? string.Empty).Trim();
+            var result = new AntivirusScanResult
+            {
+                ExitCode = exitCode,
+                RawOutput = output,
+                IsSafe = false,
+                ThreatDetected = false,
+                Status = "error",
+                ScannedAt = DateTime.UtcNow
+            };
+
+            bool isDefenderUnavailable =
+                ContainsIgnoreCase(output, "0x800106ba") ||
+                ContainsIgnoreCase(output, "0x80070422") ||
+                ContainsIgnoreCase(output, "0x8050800c") ||
+                ContainsIgnoreCase(output, "0x80508023") ||
+                ContainsIgnoreCase(output, "service is not running") ||
+                ContainsIgnoreCase(output, "antivirus is disabled") ||
+                ContainsIgnoreCase(output, "disabled by group policy") ||
+                (ContainsIgnoreCase(output, "turn on") && ContainsIgnoreCase(output, "defender"));
+
+            if (isDefenderUnavailable)
+            {
+                result.Status = "not_available";
+                result.Message = "Windows Defender đang bị tắt hoặc dịch vụ không khả dụng trên hệ thống.";
+                return result;
+            }
+
+            bool isCmdToolFailed = ContainsIgnoreCase(output, "CmdTool: Failed");
+            if (isCmdToolFailed)
+            {
+                Match hrMatch = Regex.Match(output, @"hr\s*=\s*(0x[0-9a-fA-F]+)", RegexOptions.IgnoreCase);
+                result.Status = "error";
+                result.Message = hrMatch.Success
+                    ? $"Quét thất bại (Exit Code: {exitCode}, hr = {hrMatch.Groups[1].Value})."
+                    : $"Quét thất bại (Exit Code: {exitCode}).";
+                return result;
+            }
+
+            bool wasSkipped = ContainsIgnoreCase(output, "was skipped");
+            if (wasSkipped)
+            {
+                result.Status = "error";
+                result.Message = "Quét thất bại: tệp đang bị khóa hoặc bị Windows Defender bỏ qua.";
+                return result;
+            }
+
+            bool foundNoThreats = ContainsIgnoreCase(output, "found no threats");
+
+            if (exitCode == 2)
+            {
+                if (foundNoThreats)
+                {
+                    result.Status = "safe";
+                    result.IsSafe = true;
+                    result.Message = "Không phát hiện mối đe dọa trong lần quét hiện tại (Windows Defender).";
+                    return result;
+                }
+
+                bool hasThreatIndicator =
+                    ContainsIgnoreCase(output, "LIST OF DETECTED THREATS") ||
+                    ContainsIgnoreCase(output, "Threat") ||
+                    (ContainsIgnoreCase(output, "found ") && ContainsIgnoreCase(output, "threat")) ||
+                    ContainsIgnoreCase(output, "Scan finished");
+
+                if (hasThreatIndicator)
+                {
+                    result.Status = "threat";
+                    result.ThreatDetected = true;
+                    result.IsSafe = false;
+                    result.Message = "CẢNH BÁO: Phát hiện mối đe dọa mã độc trong lần quét hiện tại (Windows Defender)!";
+                    return result;
+                }
+
+                result.Status = "error";
+                result.Message = $"Quét thất bại (Exit Code: {exitCode}).";
+                return result;
+            }
+
+            if (exitCode == 0)
+            {
+                if (foundNoThreats)
+                {
+                    result.Status = "safe";
+                    result.IsSafe = true;
+                    result.Message = "Không phát hiện mối đe dọa trong lần quét hiện tại (Windows Defender).";
+                    return result;
+                }
+
+                result.Status = "error";
+                result.Message = "Quét chưa xác nhận kết quả (không nhận được phản hồi 'found no threats' từ Windows Defender).";
+                return result;
+            }
+
+            result.Status = "error";
+            result.Message = $"Quét thất bại (Exit Code: {exitCode}).";
+            return result;
+        }
+
+        private static bool ContainsIgnoreCase(string source, string value)
+        {
+            return !string.IsNullOrEmpty(source)
+                && source.IndexOf(value, StringComparison.OrdinalIgnoreCase) >= 0;
         }
     }
 }

@@ -26,6 +26,122 @@ namespace WindowsFormsApp.Download
     }
 
     /// <summary>
+    /// Bộ xử lý chuyển hướng HTTP/HTTPS an toàn:
+    /// - Chỉ cho phép chuyển hướng tới http/https (chặn file://, ftp://, javascript:...).
+    /// - Loại bỏ Cookie, Authorization, Proxy-Authorization khi chuyển hướng khác origin.
+    /// - Loại bỏ Referer khi hạ cấp giao thức HTTPS -> HTTP.
+    /// </summary>
+    public sealed class SafeRedirectHandler : DelegatingHandler
+    {
+        private readonly int _maxRedirects;
+
+        public SafeRedirectHandler(HttpMessageHandler innerHandler, int maxRedirects = 8)
+            : base(innerHandler)
+        {
+            if (maxRedirects < 0)
+                throw new ArgumentOutOfRangeException(nameof(maxRedirects));
+            _maxRedirects = maxRedirects;
+        }
+
+        private static bool IsRedirectStatus(HttpStatusCode status)
+        {
+            int code = (int)status;
+            return code == 301 || code == 302 || code == 303 || code == 307 || code == 308;
+        }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            HttpRequestMessage currentRequest = request;
+            int redirectCount = 0;
+
+            HttpResponseMessage response = await base.SendAsync(currentRequest, cancellationToken).ConfigureAwait(false);
+            while (IsRedirectStatus(response.StatusCode))
+            {
+                Uri location = response.Headers.Location;
+                if (location == null)
+                    break;
+
+                if (redirectCount >= _maxRedirects)
+                {
+                    response.Dispose();
+                    if (!ReferenceEquals(currentRequest, request))
+                        currentRequest.Dispose();
+                    throw new DownloadException("Vượt quá số lần chuyển hướng (redirect) cho phép (" + _maxRedirects + ").");
+                }
+
+                Uri currentUri = currentRequest.RequestUri;
+                Uri nextUri = location.IsAbsoluteUri ? location : new Uri(currentUri, location);
+
+                if (!string.Equals(nextUri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(nextUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+                {
+                    string scheme = nextUri.Scheme;
+                    response.Dispose();
+                    if (!ReferenceEquals(currentRequest, request))
+                        currentRequest.Dispose();
+                    throw new DownloadException("Chuyển hướng tới giao thức không được phép: " + scheme + ".");
+                }
+
+                bool sameOrigin = string.Equals(currentUri.Scheme, nextUri.Scheme, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(currentUri.Host, nextUri.Host, StringComparison.OrdinalIgnoreCase)
+                    && currentUri.Port == nextUri.Port;
+
+                bool isHttpsToHttpDowngrade = string.Equals(currentUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(nextUri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase);
+
+                HttpMethod nextMethod = (response.StatusCode == HttpStatusCode.SeeOther && currentRequest.Method != HttpMethod.Head)
+                    ? HttpMethod.Get
+                    : currentRequest.Method;
+
+                var nextRequest = new HttpRequestMessage(nextMethod, nextUri);
+                foreach (var header in currentRequest.Headers)
+                {
+                    string key = header.Key;
+                    if (string.Equals(key, "Host", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    if (!sameOrigin && (string.Equals(key, "Cookie", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(key, "Authorization", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(key, "Proxy-Authorization", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        continue;
+                    }
+
+                    if (isHttpsToHttpDowngrade && string.Equals(key, "Referer", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    nextRequest.Headers.TryAddWithoutValidation(key, header.Value);
+                }
+
+                var prevRequest = currentRequest;
+                response.Dispose();
+                currentRequest = nextRequest;
+                redirectCount++;
+
+                try
+                {
+                    response = await base.SendAsync(currentRequest, cancellationToken).ConfigureAwait(false);
+                }
+                catch
+                {
+                    if (!ReferenceEquals(currentRequest, request))
+                        currentRequest.Dispose();
+                    throw;
+                }
+                finally
+                {
+                    if (!ReferenceEquals(prevRequest, request))
+                        prevRequest.Dispose();
+                }
+            }
+
+            if (response.RequestMessage == null)
+                response.RequestMessage = currentRequest;
+            return response;
+        }
+    }
+
+    /// <summary>
     /// Quản lý nhiều tác vụ tải: tạo job (khâu 1-2), phát tiến độ định kỳ (khâu 4),
     /// nhận lệnh Pause/Resume/Remove và giới hạn tốc độ.
     /// ProgressChanged được gọi từ luồng nền: nơi nhận phải tự chuyển về luồng giao diện.
@@ -105,8 +221,10 @@ namespace WindowsFormsApp.Download
         {
             var handler = new HttpClientHandler
             {
-                AllowAutoRedirect = true,
-                MaxAutomaticRedirections = 8,
+                // Tự kiểm soát redirect qua SafeRedirectHandler để chống rò rỉ Cookie/Authorization/Referer khác origin
+                AllowAutoRedirect = false,
+                // Tắt CookieContainer dùng chung giữa các tác vụ tải để tránh lưu/chuyển tiếp Cookie ngoài ý muốn
+                UseCookies = false,
                 // Phải tắt nén: nếu server nén gzip thì offset byte của Range không còn khớp
                 AutomaticDecompression = DecompressionMethods.None,
                 ServerCertificateCustomValidationCallback = (sender, cert, chain, sslPolicyErrors) => true
@@ -151,7 +269,7 @@ namespace WindowsFormsApp.Download
                 handler.UseProxy = false;
             }
 
-            var client = new HttpClient(handler);
+            var client = new HttpClient(new SafeRedirectHandler(handler, 8));
             client.Timeout = Timeout.InfiniteTimeSpan;
             client.DefaultRequestHeaders.UserAgent.ParseAdd("DUTDownloadAccelerator/1.0 (Windows)");
             client.DefaultRequestHeaders.AcceptEncoding.Add(new StringWithQualityHeaderValue("identity"));

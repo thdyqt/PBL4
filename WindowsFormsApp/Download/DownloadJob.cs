@@ -535,6 +535,8 @@ namespace WindowsFormsApp.Download
             {
                 if (code == 408 || code == 429 || code >= 500)
                     throw new HttpRequestException("Máy chủ trả về lỗi HTTP " + code + " (có thể thử lại).");
+                if (code == 401 || code == 403)
+                    throw new DownloadException("Máy chủ từ chối truy cập (HTTP " + code + "): liên kết tải hoặc phiên xác thực/Cookie đã hết hạn hoặc yêu cầu đăng nhập lại.");
                 throw new DownloadException("Máy chủ trả về lỗi HTTP " + code + " (" + resp.ReasonPhrase + ").");
             }
 
@@ -586,6 +588,8 @@ namespace WindowsFormsApp.Download
             using (HttpResponseMessage resp = await SendAsync(req, ct).ConfigureAwait(false))
             {
                 int code = (int)resp.StatusCode;
+                if (code == 401 || code == 403)
+                    throw new DownloadException("Máy chủ từ chối truy cập (HTTP " + code + "): liên kết tải hoặc phiên xác thực/Cookie đã hết hạn hoặc yêu cầu đăng nhập lại.");
                 if (code >= 400)
                     throw new DownloadException("Máy chủ trả về lỗi HTTP " + code + " (" + resp.ReasonPhrase + ").");
 

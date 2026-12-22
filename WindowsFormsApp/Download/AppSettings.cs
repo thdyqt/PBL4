@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
@@ -48,6 +49,7 @@ namespace WindowsFormsApp.Download
         public bool ShowToastOnCompletion { get; set; } = true;
         public bool PlaySoundOnCompletion { get; set; } = true; // Phát tiếng chuông Asterisk khi hoàn tất tải file/hàng đợi
         public bool AutoOpenFolderOnCompletion { get; set; } = false; // Tự động mở thư mục sau khi tải xong (mặc định tắt)
+        public List<string> AllowedExtensionIds { get; set; } = new List<string>(); // Danh sách Extension ID được phép gọi IPC (rỗng = chỉ kiểm tra định dạng ID + token)
     }
 
     public class ProxyTestResult
@@ -95,6 +97,7 @@ namespace WindowsFormsApp.Download
                         {
                             if (settings.Proxy == null) settings.Proxy = new ProxySettings();
                             if (settings.Schedule == null) settings.Schedule = new ScheduleSettings();
+                            if (settings.AllowedExtensionIds == null) settings.AllowedExtensionIds = new List<string>();
                             if (string.IsNullOrWhiteSpace(settings.Language)) settings.Language = "vi";
                             if (string.IsNullOrWhiteSpace(settings.DefaultSavePath))
                             {

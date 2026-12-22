@@ -90,6 +90,8 @@ namespace WindowsFormsApp.Download
             using (resp)
             {
                 int code = (int)resp.StatusCode;
+                if (code == 401 || code == 403)
+                    throw new DownloadException("Máy chủ từ chối truy cập (HTTP " + code + "): liên kết tải hoặc phiên xác thực/Cookie đã hết hạn hoặc yêu cầu đăng nhập lại.");
                 if (code >= 400)
                     throw new DownloadException("Máy chủ trả về lỗi HTTP " + code + " (" + resp.ReasonPhrase + ").");
 

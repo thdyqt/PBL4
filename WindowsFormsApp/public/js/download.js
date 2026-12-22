@@ -1543,7 +1543,7 @@
             segmentBarsHtml += `</div>`;
         }
 
-        const virusStatus = rec.virusScanStatus || "safe";
+        const virusStatus = rec.virusScanStatus || "error";
         const virusResult = rec.virusScanResult || "";
         const isThreat = virusStatus === "threat";
         const isScanning = virusStatus === "scanning";

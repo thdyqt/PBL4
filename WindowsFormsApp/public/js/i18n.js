@@ -148,7 +148,7 @@
 
             "antivirus.threat_tooltip": "Cảnh báo: Windows Defender phát hiện tệp có chứa mối đe dọa tiềm ẩn!",
 
-            "antivirus.error": "Chưa quét virus",
+            "antivirus.error": "Quét thất bại",
 
             "antivirus.not_available": "Defender không khả dụng",
 
@@ -1077,7 +1077,7 @@
 
             "antivirus.threat_tooltip": "Warning: Windows Defender detected potential threats in this file!",
 
-            "antivirus.error": "Scan Not Available",
+            "antivirus.error": "Scan failed",
 
             "antivirus.not_available": "Defender Not Found",
 
