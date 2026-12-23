@@ -59,6 +59,10 @@ namespace WindowsFormsApp.Download
             TotalBytes = info.Length;
             ETag = info.ETag;
             LastModified = info.LastModified;
+            HttpVersion = info.HttpVersion;
+            ServerIp = info.ServerIp;
+            ResolvedIps = info.ResolvedIps;
+            ServerHeader = info.ServerHeader;
             RequestedThreads = requestedThreads;
             SupportsRanges = supportsRanges;
             Segments = segments;
@@ -76,6 +80,10 @@ namespace WindowsFormsApp.Download
         public long TotalBytes { get; private set; }
         public string ETag { get; }
         public DateTimeOffset? LastModified { get; }
+        public string HttpVersion { get; }
+        public string ServerIp { get; }
+        public string ResolvedIps { get; }
+        public string ServerHeader { get; }
         public int RequestedThreads { get; }
         public bool DynamicThreads { get; set; } = false;
         public bool SupportsRanges { get; }
@@ -207,6 +215,7 @@ namespace WindowsFormsApp.Download
                     VirusScanResult = "Đang quét mã độc qua Windows Defender...";
                 }
                 lock (_metaLock) { MetaStore.Delete(TargetPath); }
+                AppendBenchmarkLog(hash);
                 RaiseChanged();
 
                 // Tự động quét mã độc qua Windows Defender ngay sau khi verify SHA-256
@@ -925,6 +934,101 @@ namespace WindowsFormsApp.Download
                 Segments        = segDtos ?? new List<SegmentDto>(),
                 SegmentsMetaJson = segsMeta
             };
+        }
+
+        /// <summary>
+        /// Ghi nhật ký thông số đo kiểm khi hoàn tất tải (phục vụ tái lập thực nghiệm Mục 3.2.2).
+        /// Không ghi Cookie, Authorization hay tham số query nhạy cảm.
+        /// </summary>
+        private void AppendBenchmarkLog(string sha256)
+        {
+            try
+            {
+                string logDir = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "DUTDownloadAccelerator", "logs");
+                Directory.CreateDirectory(logDir);
+                string logPath = Path.Combine(logDir, "download_metrics.csv");
+
+                double elapsedSec = _activeStopwatch.Elapsed.TotalSeconds;
+                double avgMbPerSec = elapsedSec > 0 ? (TotalBytes / (1024.0 * 1024.0)) / elapsedSec : 0;
+                int segCount;
+                lock (_segmentsLock) { segCount = Segments != null ? Segments.Count : 0; }
+
+                string line = string.Join(",",
+                    Csv(DateTime.UtcNow.ToString("o")),
+                    Csv(Id),
+                    Csv(Path.GetFileName(TargetPath)),
+                    Csv(RedactSensitiveQuery(SourceUrl)),
+                    Csv(RedactSensitiveQuery(RemoteUrl)),
+                    Csv(ServerIp),
+                    Csv(ResolvedIps),
+                    Csv(HttpVersion),
+                    Csv(ServerHeader),
+                    Csv(ETag),
+                    SupportsRanges ? "true" : "false",
+                    RequestedThreads.ToString(),
+                    segCount.ToString(),
+                    TotalBytes.ToString(),
+                    elapsedSec.ToString("F3", System.Globalization.CultureInfo.InvariantCulture),
+                    avgMbPerSec.ToString("F3", System.Globalization.CultureInfo.InvariantCulture),
+                    Csv(sha256)
+                );
+
+                lock (_metaLock)
+                {
+                    bool writeHeader = !File.Exists(logPath);
+                    using (var sw = new StreamWriter(logPath, true, System.Text.Encoding.UTF8))
+                    {
+                        if (writeHeader)
+                        {
+                            sw.WriteLine("timestamp_completed_utc,task_id,file_name,source_url,final_url,server_ip,resolved_ips,http_version,server_header,etag,supports_ranges,threads_requested,segments_count,total_bytes,elapsed_seconds,avg_speed_mb_s,sha256");
+                        }
+                        sw.WriteLine(line);
+                    }
+                }
+            }
+            catch
+            {
+                // Không ảnh hưởng trạng thái hoàn tất tải nếu ghi log chẩn đoán lỗi
+            }
+        }
+
+        private static string Csv(string value)
+        {
+            if (string.IsNullOrEmpty(value)) return "";
+            string escaped = value.Replace("\"", "\"\"");
+            return "\"" + escaped + "\"";
+        }
+
+        private static string RedactSensitiveQuery(string url)
+        {
+            if (string.IsNullOrWhiteSpace(url)) return "";
+            try
+            {
+                var uri = new Uri(url);
+                if (string.IsNullOrEmpty(uri.Query)) return url;
+                string[] pairs = uri.Query.TrimStart('?').Split('&');
+                for (int i = 0; i < pairs.Length; i++)
+                {
+                    int eq = pairs[i].IndexOf('=');
+                    if (eq <= 0) continue;
+                    string key = pairs[i].Substring(0, eq).ToLowerInvariant();
+                    if (key.Contains("token") || key.Contains("sig") || key.Contains("key") ||
+                        key.Contains("auth") || key.Contains("pass") || key.Contains("secret") ||
+                        key.Contains("cookie") || key.Contains("session") ||
+                        key.StartsWith("x-amz-") || key.StartsWith("x-goog-"))
+                    {
+                        pairs[i] = pairs[i].Substring(0, eq) + "=REDACTED";
+                    }
+                }
+                var builder = new UriBuilder(uri) { Query = string.Join("&", pairs) };
+                return builder.Uri.ToString();
+            }
+            catch
+            {
+                return url;
+            }
         }
 
         private void RaiseChanged()
