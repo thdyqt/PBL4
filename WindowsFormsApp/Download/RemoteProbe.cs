@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Threading;
@@ -16,6 +17,10 @@ namespace WindowsFormsApp.Download
         public string FileName { get; set; }
         public string ETag { get; set; }              // chỉ strong ETag, dùng cho If-Range
         public DateTimeOffset? LastModified { get; set; }
+        public string HttpVersion { get; set; }       // ví dụ: HTTP/1.1
+        public string ServerIp { get; set; }          // IP chính phân giải từ URL cuối cùng
+        public string ResolvedIps { get; set; }       // danh sách IP DNS (phát hiện round-robin CDN)
+        public string ServerHeader { get; set; }      // header Server
     }
 
     /// <summary>
@@ -41,7 +46,7 @@ namespace WindowsFormsApp.Download
 
             if (head != null && head.Length > 0 && head.SupportsRanges)
             {
-                Finish(head, url);
+                await FinishAsync(head, url).ConfigureAwait(false);
                 return head;
             }
 
@@ -52,8 +57,10 @@ namespace WindowsFormsApp.Download
                 if (probe.Length <= 0) probe.Length = head.Length;
                 if (probe.ETag == null) probe.ETag = head.ETag;
                 if (!probe.LastModified.HasValue) probe.LastModified = head.LastModified;
+                if (string.IsNullOrEmpty(probe.HttpVersion)) probe.HttpVersion = head.HttpVersion;
+                if (string.IsNullOrEmpty(probe.ServerHeader)) probe.ServerHeader = head.ServerHeader;
             }
-            Finish(probe, url);
+            await FinishAsync(probe, url).ConfigureAwait(false);
             return probe;
         }
 
@@ -127,17 +134,41 @@ namespace WindowsFormsApp.Download
                 EntityTagHeaderValue etag = resp.Headers.ETag;
                 if (etag != null && !etag.IsWeak) info.ETag = etag.Tag;
                 info.LastModified = resp.Content.Headers.LastModified;
+                info.HttpVersion = resp.Version != null ? ("HTTP/" + resp.Version.ToString()) : null;
+                info.ServerHeader = resp.Headers.Server != null && resp.Headers.Server.Count > 0
+                    ? resp.Headers.Server.ToString()
+                    : null;
                 info.FileName = FileNameFromHeaders(resp);
                 return info;
             }
             // using(resp) dispose khi chưa đọc body -> ngắt kết nối, không tải dữ liệu thừa
         }
 
-        private static void Finish(RemoteFileInfo info, string originalUrl)
+        private static async Task FinishAsync(RemoteFileInfo info, string originalUrl)
         {
             if (string.IsNullOrWhiteSpace(info.FileName))
                 info.FileName = FileNameFromUrl(info.Url ?? originalUrl);
             info.FileName = Sanitize(info.FileName);
+
+            try
+            {
+                string target = info.Url ?? originalUrl;
+                var uri = new Uri(target);
+                if (!string.IsNullOrWhiteSpace(uri.Host))
+                {
+                    IPAddress[] ips = await Dns.GetHostAddressesAsync(uri.Host).ConfigureAwait(false);
+                    if (ips != null && ips.Length > 0)
+                    {
+                        var ipStrings = ips.Select(a => a.ToString()).Distinct().ToArray();
+                        info.ServerIp = ipStrings[0];
+                        info.ResolvedIps = string.Join(";", ipStrings);
+                    }
+                }
+            }
+            catch
+            {
+                // Không làm gián đoạn tác vụ tải nếu bước ghi nhận IP chẩn đoán lỗi
+            }
         }
 
         private static string FileNameFromHeaders(HttpResponseMessage resp)
