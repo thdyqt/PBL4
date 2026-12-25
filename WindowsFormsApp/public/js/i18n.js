@@ -899,9 +899,11 @@
 
             "hash.calc_btn": "Tính toán mã băm",
 
-            "hash.match_success": "Mã băm HOÀN TOÀN KHỚP! Tệp tải về nguyên vẹn và an toàn.",
+            "hash.match_success": "Mã băm HOÀN TOÀN KHỚP! Tệp trùng khớp với mã băm tham chiếu.",
 
             "hash.match_fail": "Mã băm KHÔNG KHỚP! Tệp có thể đã bị lỗi truyền tải hoặc bị sửa đổi.",
+
+            "hash.empty_expected": "Vui lòng nhập mã băm mẫu để so khớp.",
 
 
 
@@ -1828,9 +1830,11 @@
 
             "hash.calc_btn": "Calculate Hash",
 
-            "hash.match_success": "Hash MATCHES PERFECTLY! The file is intact and authentic.",
+            "hash.match_success": "Hash MATCHES PERFECTLY! The file matches the reference checksum.",
 
             "hash.match_fail": "Hash MISMATCH! The file might be corrupted or modified.",
+
+            "hash.empty_expected": "Please enter an expected hash to compare.",
 
 
 

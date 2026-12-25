@@ -4083,7 +4083,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 matchStatus.style.display = "block";
                 matchStatus.className = "hash-match-status " + (isMatch ? "match" : "mismatch");
                 if (isMatch) {
-                    matchStatus.textContent = (window.i18n && window.i18n.t) ? window.i18n.t("hash.match_success") : (isEn ? "✔ Hash MATCHES PERFECTLY! The file is intact." : "✔ Mã băm HOÀN TOÀN KHỚP! Tệp tải về nguyên vẹn và an toàn.");
+                    matchStatus.textContent = (window.i18n && window.i18n.t) ? window.i18n.t("hash.match_success") : (isEn ? "✔ Hash MATCHES PERFECTLY! The file matches the reference checksum." : "✔ Mã băm HOÀN TOÀN KHỚP! Tệp trùng khớp với mã băm tham chiếu.");
                 } else {
                     matchStatus.textContent = (window.i18n && window.i18n.t) ? window.i18n.t("hash.match_fail") : (isEn ? "✘ Hash MISMATCH! The file might be corrupted." : "✘ Mã băm KHÔNG KHỚP! Tệp có thể đã bị lỗi truyền tải hoặc bị sửa đổi.");
                 }
