@@ -60,7 +60,8 @@ namespace WindowsFormsApp.Download
         }
 
         /// <summary>
-        /// Ghi nhận mốc byte đã được flush bền vững xuống đĩa kèm mã băm SHA-256 của vùng đuôi sample.
+        /// Ghi nhận mốc byte đã được flush bền vững xuống đĩa kèm mã băm SHA-256 của khối dữ liệu.
+        /// Giữ toàn bộ danh sách khối liên tục để phủ kín từ offset 0 tới FlushedDownloaded (không cắt 16 mốc).
         /// </summary>
         public void RecordFlushCheckpoint(long flushedDownloaded, int sampleLength, string sha256)
         {
@@ -81,10 +82,59 @@ namespace WindowsFormsApp.Download
                     if (idx >= 0) _checkpoints[idx] = cp;
                     else _checkpoints.Add(cp);
 
-                    if (_checkpoints.Count > 16)
+                    _checkpoints.Sort((a, b) => a.Downloaded.CompareTo(b.Downloaded));
+                }
+            }
+        }
+
+        /// <summary>
+        /// Trả về vị trí cuối cùng được phủ kín liên tục từ offset 0 bởi các khối đủ blockSize.
+        /// Nếu khối cuối là khối lẻ (&lt; blockSize), dừng trước khối lẻ để khi tải thêm sẽ băm lại trọn khối.
+        /// </summary>
+        public long GetContiguousCheckpointEnd(long blockSize)
+        {
+            lock (_lock)
+            {
+                if (_checkpoints.Count == 0) return 0;
+                long expected = 0;
+                foreach (var cp in _checkpoints.OrderBy(c => c.Downloaded))
+                {
+                    if (cp == null || cp.SampleLength <= 0 || string.IsNullOrEmpty(cp.Sha256))
+                        break;
+                    if (cp.Downloaded - cp.SampleLength != expected)
+                        break;
+                    if (cp.SampleLength < blockSize)
+                        break;
+                    expected = cp.Downloaded;
+                }
+                return expected;
+            }
+        }
+
+        /// <summary>
+        /// Thay thế toàn bộ danh sách checkpoint liên tục của phân đoạn và cập nhật mốc FlushedDownloaded.
+        /// </summary>
+        public void SetContiguousCheckpoints(long flushedDownloaded, List<SegmentCheckpoint> fullBlockList)
+        {
+            lock (_lock)
+            {
+                if (flushedDownloaded > _flushedDownloaded)
+                    _flushedDownloaded = flushedDownloaded;
+
+                _checkpoints.Clear();
+                if (fullBlockList != null)
+                {
+                    foreach (var cp in fullBlockList.OrderBy(c => c.Downloaded))
                     {
-                        _checkpoints.Sort((a, b) => a.Downloaded.CompareTo(b.Downloaded));
-                        _checkpoints.RemoveAt(0);
+                        if (cp != null && cp.SampleLength > 0 && !string.IsNullOrEmpty(cp.Sha256))
+                        {
+                            _checkpoints.Add(new SegmentCheckpoint
+                            {
+                                Downloaded = cp.Downloaded,
+                                SampleLength = cp.SampleLength,
+                                Sha256 = cp.Sha256
+                            });
+                        }
                     }
                 }
             }

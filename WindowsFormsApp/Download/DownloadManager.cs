@@ -217,6 +217,22 @@ namespace WindowsFormsApp.Download
 
         public int ActivePreparingCount => Volatile.Read(ref _activePreparingCount);
 
+        public static bool ValidateProxySettings(ProxySettings proxy, out string errorMessage)
+        {
+            errorMessage = null;
+            if (proxy == null || !proxy.Enabled) return true;
+            if (string.Equals(proxy.Mode, "direct", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(proxy.Mode, "system", StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            if (string.Equals(proxy.Type, "socks5", StringComparison.OrdinalIgnoreCase))
+            {
+                errorMessage = "Giao thức SOCKS5 chưa được hỗ trợ trên nền tảng .NET Framework 4.8. Vui lòng sử dụng HTTP Proxy (hỗ trợ cả HTTPS qua CONNECT) hoặc Proxy hệ thống Windows.";
+                return false;
+            }
+            return true;
+        }
+
         public static HttpClient CreateHttpClient(ProxySettings proxy)
         {
             var handler = new HttpClientHandler
@@ -231,7 +247,11 @@ namespace WindowsFormsApp.Download
             };
             try { handler.MaxConnectionsPerServer = 64; } catch { }
 
-            if (proxy != null && proxy.Enabled)
+            if (!ValidateProxySettings(proxy, out _))
+            {
+                handler.UseProxy = false;
+            }
+            else if (proxy != null && proxy.Enabled)
             {
                 if (string.Equals(proxy.Mode, "system", StringComparison.OrdinalIgnoreCase))
                 {

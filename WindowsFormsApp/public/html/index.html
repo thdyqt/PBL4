@@ -1185,9 +1185,7 @@
 
                                         <select id="setting-proxy-type" class="form-select">
 
-                                            <option value="http">HTTP / HTTPS</option>
-
-                                            <option value="socks5">SOCKS5</option>
+                                            <option value="http" data-i18n="settings.proxy.type_http">HTTP / HTTPS (CONNECT)</option>
 
                                         </select>
 
@@ -1229,6 +1227,8 @@
                                 </div>
 
                             </div>
+
+                            <small class="form-hint" data-i18n="settings.proxy.scope_note" style="display:block; margin-top:-6px; margin-bottom:10px; opacity:0.8;">Phạm vi hỗ trợ: HTTP Proxy (bao gồm đường hầm HTTPS CONNECT) và Proxy hệ thống Windows. SOCKS5 chưa được hỗ trợ trên .NET Framework 4.8. Proxy áp dụng cho HTTP/HTTPS (chưa áp dụng cho FTP).</small>
 
 
 

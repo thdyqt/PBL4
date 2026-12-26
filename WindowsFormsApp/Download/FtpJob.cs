@@ -50,6 +50,7 @@ namespace WindowsFormsApp.Download
         public string FileHash { get; private set; }
         public string VirusScanStatus { get; private set; } // safe | threat | error | scanning | not_available
         public string VirusScanResult { get; private set; }
+        public bool RestFallbackTriggered { get; private set; }
         public long Downloaded => Interlocked.Read(ref _downloaded);
         public double CurrentSpeed => State == DownloadState.Downloading ? _speed : 0;
 
@@ -210,7 +211,7 @@ namespace WindowsFormsApp.Download
             }
         }
 
-        private async Task DownloadOnceAsync(CancellationToken ct)
+        private async Task DownloadOnceAsync(CancellationToken ct, bool allowRestFallback = true)
         {
             long offset = Downloaded; // Resume từ byte đã tải
             var req = (FtpWebRequest)WebRequest.Create(Url);
@@ -222,11 +223,12 @@ namespace WindowsFormsApp.Download
             req.ContentOffset = offset; // Lệnh REST – resume
 
             FtpWebResponse resp = null;
+            bool needRestartFromZero = false;
             try
             {
-                resp = await Task.Factory.FromAsync(req.BeginGetResponse, req.EndGetResponse, null)
-                                 .ContinueWith(t => (FtpWebResponse)t.Result, ct)
-                                 .ConfigureAwait(false);
+                WebResponse rawResp = await Task.Factory.FromAsync(req.BeginGetResponse, req.EndGetResponse, null)
+                                               .ConfigureAwait(false);
+                resp = (FtpWebResponse)rawResp;
 
                 // Cập nhật tổng kích thước nếu chưa biết
                 if (TotalBytes <= 0 && resp.ContentLength > 0)
@@ -239,10 +241,51 @@ namespace WindowsFormsApp.Download
                     await PumpAsync(resp.GetResponseStream(), fs, ct).ConfigureAwait(false);
                 }
             }
+            catch (WebException wex) when (offset > 0 && allowRestFallback && IsRestUnsupported(wex))
+            {
+                needRestartFromZero = true;
+            }
             finally
             {
                 resp?.Close();
             }
+
+            if (needRestartFromZero)
+            {
+                RestFallbackTriggered = true;
+                Interlocked.Exchange(ref _downloaded, 0);
+                lock (_metaLock)
+                {
+                    MetaStore.Delete(TargetPath);
+                }
+                await DownloadOnceAsync(ct, allowRestFallback: false).ConfigureAwait(false);
+            }
+        }
+
+        private static bool IsRestUnsupported(WebException wex)
+        {
+            if (wex == null) return false;
+            if (wex.Response is FtpWebResponse ftpResp)
+            {
+                var code = ftpResp.StatusCode;
+                if (code == FtpStatusCode.CommandNotImplemented ||
+                    (int)code == 504 ||
+                    code == FtpStatusCode.ActionNotTakenFileUnavailable)
+                {
+                    return true;
+                }
+                string desc = ftpResp.StatusDescription ?? "";
+                if (desc.IndexOf("502", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    desc.IndexOf("504", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    desc.IndexOf("REST", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return true;
+                }
+            }
+            string msg = wex.Message ?? "";
+            return msg.IndexOf("502", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   msg.IndexOf("504", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   msg.IndexOf("REST", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         private async Task PumpAsync(Stream net, Stream dest, CancellationToken ct)

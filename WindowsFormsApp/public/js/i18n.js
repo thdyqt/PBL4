@@ -629,6 +629,12 @@
 
             "settings.proxy.type": "Giao thức",
 
+            "settings.proxy.type_http": "HTTP / HTTPS (CONNECT)",
+
+            "settings.proxy.scope_note": "Phạm vi hỗ trợ: HTTP Proxy (bao gồm đường hầm HTTPS CONNECT) và Proxy hệ thống Windows. SOCKS5 chưa được hỗ trợ trên .NET Framework 4.8. Proxy áp dụng cho HTTP/HTTPS (chưa áp dụng cho FTP).",
+
+            "settings.proxy.socks5_unsupported": "Giao thức SOCKS5 chưa được hỗ trợ trên .NET Framework 4.8. Đã tự động chuyển về HTTP / HTTPS (CONNECT).",
+
             "settings.proxy.host": "Địa chỉ máy chủ (Host / IP)",
 
             "settings.proxy.host_placeholder": "vd: 127.0.0.1 hoặc proxy.example.com",
@@ -1559,6 +1565,12 @@
             "settings.proxy.badge_manual": "Manual",
 
             "settings.proxy.type": "Protocol",
+
+            "settings.proxy.type_http": "HTTP / HTTPS (CONNECT)",
+
+            "settings.proxy.scope_note": "Supported scope: HTTP Proxy (including HTTPS CONNECT tunnel) and Windows System Proxy. SOCKS5 is not supported on .NET Framework 4.8. Proxy applies to HTTP/HTTPS only (not FTP).",
+
+            "settings.proxy.socks5_unsupported": "SOCKS5 protocol is not supported on .NET Framework 4.8. Automatically switched to HTTP / HTTPS (CONNECT).",
 
             "settings.proxy.host": "Server Address (Host / IP)",
 

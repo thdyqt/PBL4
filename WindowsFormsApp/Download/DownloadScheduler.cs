@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Globalization;
 using System.Threading;
 
 namespace WindowsFormsApp.Download
@@ -15,6 +16,8 @@ namespace WindowsFormsApp.Download
         private ScheduleSettings _settings;
         private readonly System.Threading.Timer _scheduleTimer;
         private readonly System.Threading.Timer _countdownTimer;
+        private readonly Func<DateTime> _clock;
+        private readonly Action<ScheduleSettings> _onPersist;
         private readonly object _lock = new object();
 
         private string _lastTriggerKey = "";
@@ -29,9 +32,22 @@ namespace WindowsFormsApp.Download
         public event Action CountdownCancelled;
 
         public DownloadScheduler(ScheduleSettings settings)
+            : this(settings, null, null, startTimers: true)
+        {
+        }
+
+        public DownloadScheduler(ScheduleSettings settings, Func<DateTime> clock, Action<ScheduleSettings> onPersist, bool startTimers = true)
         {
             _settings = settings ?? new ScheduleSettings();
-            _scheduleTimer = new System.Threading.Timer(OnScheduleCheck, null, 1000, 1000);
+            if (string.IsNullOrWhiteSpace(_settings.MissedSchedulePolicy))
+                _settings.MissedSchedulePolicy = "skip";
+            _lastTriggerKey = _settings.LastTriggeredKey ?? "";
+            _clock = clock ?? (() => DateTime.Now);
+            _onPersist = onPersist;
+
+            int schedDue = startTimers ? 1000 : Timeout.Infinite;
+            int schedPeriod = startTimers ? 1000 : Timeout.Infinite;
+            _scheduleTimer = new System.Threading.Timer(OnScheduleCheck, null, schedDue, schedPeriod);
             _countdownTimer = new System.Threading.Timer(OnCountdownStep, null, Timeout.Infinite, Timeout.Infinite);
         }
 
@@ -59,7 +75,29 @@ namespace WindowsFormsApp.Download
         {
             lock (_lock)
             {
-                _settings = settings ?? new ScheduleSettings();
+                string oldStart = (_settings?.StartTime ?? "").Trim();
+                var next = settings ?? new ScheduleSettings();
+                if (string.IsNullOrWhiteSpace(next.MissedSchedulePolicy))
+                    next.MissedSchedulePolicy = "skip";
+
+                string newStart = (next.StartTime ?? "").Trim();
+                if (!string.Equals(oldStart, newStart, StringComparison.OrdinalIgnoreCase))
+                {
+                    // Đổi giờ hẹn -> cho phép chạy lại ở khung giờ mới trong cùng ngày
+                    _lastTriggerKey = "";
+                    next.LastTriggeredKey = "";
+                }
+                else if (string.IsNullOrEmpty(next.LastTriggeredKey))
+                {
+                    // Giữ lại dấu vết đã kích hoạt nếu StartTime không đổi
+                    next.LastTriggeredKey = _lastTriggerKey;
+                }
+                else
+                {
+                    _lastTriggerKey = next.LastTriggeredKey;
+                }
+
+                _settings = next;
             }
         }
 
@@ -163,36 +201,93 @@ namespace WindowsFormsApp.Download
             CountdownFinished?.Invoke(action);
         }
 
-        private void OnScheduleCheck(object state)
+        public bool CheckNow()
         {
-            if (_disposed) return;
+            if (_disposed) return false;
 
             try
             {
                 ScheduleSettings cfg;
-                lock (_lock) { cfg = _settings; }
+                bool shouldTrigger = false;
+                string triggerKey = null;
+                string logInfo = null;
 
-                if (cfg == null || !cfg.Enabled || string.IsNullOrWhiteSpace(cfg.StartTime))
-                    return;
-
-                DateTime now = DateTime.Now;
-                string currentHm = now.ToString("HH:mm");
-
-                if (string.Equals(currentHm, cfg.StartTime.Trim(), StringComparison.OrdinalIgnoreCase))
+                lock (_lock)
                 {
-                    string triggerKey = $"{now:yyyy-MM-dd}_{currentHm}";
-                    if (_lastTriggerKey != triggerKey)
+                    cfg = _settings;
+                    if (cfg == null || !cfg.Enabled || string.IsNullOrWhiteSpace(cfg.StartTime))
+                        return false;
+
+                    string startStr = cfg.StartTime.Trim();
+                    if (!TimeSpan.TryParseExact(startStr, @"hh\:mm", CultureInfo.InvariantCulture, out TimeSpan schedTs) &&
+                        !TimeSpan.TryParseExact(startStr, @"h\:mm", CultureInfo.InvariantCulture, out schedTs))
                     {
-                        _lastTriggerKey = triggerKey;
-                        Debug.WriteLine($"[Scheduler] Đã đến giờ hẹn: {currentHm}. Kích hoạt hàng đợi tải...");
-                        SchedulerTriggered?.Invoke();
+                        return false;
                     }
+
+                    DateTime now = _clock();
+                    string formattedHm = schedTs.ToString(@"hh\:mm", CultureInfo.InvariantCulture);
+                    string todayKey = $"{now:yyyy-MM-dd}_{formattedHm}";
+
+                    bool isExactMinute = (now.Hour == schedTs.Hours && now.Minute == schedTs.Minutes);
+                    bool isPastToday = (now.TimeOfDay > schedTs && !isExactMinute);
+                    bool allowCatchUp = string.Equals(cfg.MissedSchedulePolicy, "catchup", StringComparison.OrdinalIgnoreCase);
+
+                    if ((isExactMinute || (isPastToday && allowCatchUp)) && _lastTriggerKey != todayKey)
+                    {
+                        _lastTriggerKey = todayKey;
+                        cfg.LastTriggeredKey = todayKey;
+                        triggerKey = todayKey;
+                        shouldTrigger = true;
+                        logInfo = isExactMinute
+                            ? $"[Scheduler] Đã đến giờ hẹn: {formattedHm}. Kích hoạt hàng đợi tải..."
+                            : $"[Scheduler] Chạy bù lịch quá hạn: {formattedHm} (lúc {now:HH:mm}). Kích hoạt hàng đợi tải...";
+                    }
+                }
+
+                if (shouldTrigger)
+                {
+                    try
+                    {
+                        if (_onPersist != null)
+                        {
+                            _onPersist(cfg);
+                        }
+                        else
+                        {
+                            PersistToSettingsManager(triggerKey);
+                        }
+                    }
+                    catch (Exception pEx)
+                    {
+                        Debug.WriteLine("[Scheduler] Persist trigger key error: " + pEx.Message);
+                    }
+
+                    Debug.WriteLine(logInfo);
+                    SchedulerTriggered?.Invoke();
+                    return true;
                 }
             }
             catch (Exception ex)
             {
-                Debug.WriteLine("[Scheduler] OnScheduleCheck error: " + ex.Message);
+                Debug.WriteLine("[Scheduler] CheckNow error: " + ex.Message);
             }
+
+            return false;
+        }
+
+        private static void PersistToSettingsManager(string triggerKey)
+        {
+            var cur = SettingsManager.Current;
+            if (cur == null) return;
+            if (cur.Schedule == null) cur.Schedule = new ScheduleSettings();
+            cur.Schedule.LastTriggeredKey = triggerKey ?? "";
+            SettingsManager.Save(cur);
+        }
+
+        private void OnScheduleCheck(object state)
+        {
+            CheckNow();
         }
 
         private void OnCountdownStep(object state)

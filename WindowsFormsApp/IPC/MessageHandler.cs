@@ -1515,6 +1515,48 @@ namespace WindowsFormsApp.IPC
 
                     {
 
+                        if (!DownloadManager.ValidateProxySettings(settings.Proxy, out string proxyErr))
+
+                        {
+
+                            Send(new { action = "SETTINGS_SAVED", success = false, message = proxyErr });
+
+                            return;
+
+                        }
+
+                        var existing = SettingsManager.Current;
+
+                        if (existing != null)
+
+                        {
+
+                            if (settings.AllowedExtensionIds == null && existing.AllowedExtensionIds != null)
+
+                                settings.AllowedExtensionIds = existing.AllowedExtensionIds;
+
+                            if (settings.Schedule != null && existing.Schedule != null)
+
+                            {
+
+                                bool sameTime = string.Equals((settings.Schedule.StartTime ?? "").Trim(), (existing.Schedule.StartTime ?? "").Trim(), StringComparison.OrdinalIgnoreCase);
+
+                                if (string.IsNullOrWhiteSpace(settings.Schedule.MissedSchedulePolicy))
+
+                                    settings.Schedule.MissedSchedulePolicy = existing.Schedule.MissedSchedulePolicy ?? "skip";
+
+                                if (sameTime && string.IsNullOrEmpty(settings.Schedule.LastTriggeredKey))
+
+                                    settings.Schedule.LastTriggeredKey = existing.Schedule.LastTriggeredKey ?? "";
+
+                                else if (!sameTime)
+
+                                    settings.Schedule.LastTriggeredKey = "";
+
+                            }
+
+                        }
+
                         SettingsManager.Save(settings);
 
                         _manager.ApplySettings(settings);
@@ -3038,6 +3080,8 @@ namespace WindowsFormsApp.IPC
 
                 if (cur.Schedule == null) cur.Schedule = new ScheduleSettings();
 
+                string oldStartTime = (cur.Schedule.StartTime ?? "").Trim();
+
 
 
                 if (root.TryGetProperty("schedule", out JsonElement schedEl))
@@ -3052,7 +3096,15 @@ namespace WindowsFormsApp.IPC
 
                     if (schedEl.TryGetProperty("countdownSeconds", out var cs)) cur.Schedule.CountdownSeconds = cs.GetInt32();
 
+                    if (schedEl.TryGetProperty("missedSchedulePolicy", out var mp) && !string.IsNullOrWhiteSpace(mp.GetString())) cur.Schedule.MissedSchedulePolicy = mp.GetString();
+
                 }
+
+                string newStartTime = (cur.Schedule.StartTime ?? "").Trim();
+
+                if (!string.Equals(oldStartTime, newStartTime, StringComparison.OrdinalIgnoreCase))
+
+                    cur.Schedule.LastTriggeredKey = "";
 
 
 

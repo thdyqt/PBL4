@@ -29,6 +29,8 @@ namespace WindowsFormsApp.Download
         public string StartTime { get; set; } = "01:00"; // Định dạng 24h: "HH:mm"
         public string ActionOnComplete { get; set; } = "none"; // "none", "sleep", "shutdown"
         public int CountdownSeconds { get; set; } = 60; // Số giây đếm ngược trước khi tắt/ngủ
+        public string LastTriggeredKey { get; set; } = ""; // Lưu bền vững yyyy-MM-dd_HH:mm để không kích hoạt trùng khi restart
+        public string MissedSchedulePolicy { get; set; } = "skip"; // "skip" (bỏ qua quá hạn) | "catchup" (chạy bù 1 lần trong ngày)
     }
 
     public class AppSettings
@@ -97,6 +99,10 @@ namespace WindowsFormsApp.Download
                         {
                             if (settings.Proxy == null) settings.Proxy = new ProxySettings();
                             if (settings.Schedule == null) settings.Schedule = new ScheduleSettings();
+                            if (string.IsNullOrWhiteSpace(settings.Schedule.MissedSchedulePolicy))
+                                settings.Schedule.MissedSchedulePolicy = "skip";
+                            if (settings.Schedule.LastTriggeredKey == null)
+                                settings.Schedule.LastTriggeredKey = "";
                             if (settings.AllowedExtensionIds == null) settings.AllowedExtensionIds = new List<string>();
                             if (string.IsNullOrWhiteSpace(settings.Language)) settings.Language = "vi";
                             if (string.IsNullOrWhiteSpace(settings.DefaultSavePath))
@@ -151,6 +157,16 @@ namespace WindowsFormsApp.Download
                 {
                     Success = false,
                     Message = "Thông số Proxy không hợp lệ."
+                };
+            }
+
+            if (!DownloadManager.ValidateProxySettings(proxy, out string proxyErr))
+            {
+                return new ProxyTestResult
+                {
+                    Success = false,
+                    LatencyMs = 0,
+                    Message = proxyErr
                 };
             }
 

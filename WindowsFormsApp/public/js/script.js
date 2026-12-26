@@ -1576,7 +1576,29 @@ function populateSettingsForm(s) {
 
     const proxyType = document.getElementById("setting-proxy-type");
 
-    if (proxyType) proxyType.value = p.type || "http";
+    if (proxyType) {
+
+        if (String(p.type || "").toLowerCase() === "socks5") {
+
+            proxyType.value = "http";
+
+            if (p.enabled && window.showAppToast) {
+
+                const isEn = window.i18n && window.i18n.getCurrentLanguage && window.i18n.getCurrentLanguage() === "en";
+
+                const warnMsg = (window.i18n && window.i18n.t) ? window.i18n.t("settings.proxy.socks5_unsupported") : (isEn ? "SOCKS5 protocol is not supported on .NET Framework 4.8." : "Giao thức SOCKS5 chưa được hỗ trợ trên .NET Framework 4.8.");
+
+                window.showAppToast(warnMsg);
+
+            }
+
+        } else {
+
+            proxyType.value = p.type || "http";
+
+        }
+
+    }
 
 
 

@@ -23,8 +23,8 @@ namespace WindowsFormsApp.Download
     {
         private const int BufferSize = 81920;
         private const int MaxRetries = 5;
-        private const long FlushCheckpointIntervalBytes = 2 * 1024 * 1024; // Flush(true) + SHA-256 checkpoint mỗi 2 MB
-        private const int CheckpointSampleBytes = 65536;                   // 64 KB đuôi mỗi checkpoint
+        public const long FlushCheckpointIntervalBytes = 2 * 1024 * 1024; // Flush(true) + SHA-256 checkpoint trọn khối 2 MiB
+        private const int HashReadBufferBytes = 65536;                          // Buffer đọc tuần tự 64 KiB khi băm khối 2 MiB
 
         // public static để có thể chỉnh khi kiểm thử (ví dụ đặt 5000 để thấy phát hiện treo nhanh hơn)
         public static int StallTimeoutMs = 30000;   // 30 s không nhận được byte nào -> coi là treo
@@ -657,29 +657,88 @@ namespace WindowsFormsApp.Download
             long flushed = seg.Downloaded;
             if (flushed <= 0) return;
 
-            int sampleLen = (int)Math.Min(CheckpointSampleBytes, flushed);
-            long offset = seg.Start + flushed - sampleLen;
-            var sample = new byte[sampleLen];
+            var existing = seg.GetCheckpointsSnapshot();
+            var fullBlocks = new List<SegmentCheckpoint>();
+            long covered = 0;
+            bool alreadyExact = false;
 
+            if (existing != null && existing.Count > 0)
+            {
+                long expected = 0;
+                foreach (var cp in existing.OrderBy(c => c.Downloaded))
+                {
+                    if (cp == null || cp.SampleLength <= 0 || cp.Downloaded > flushed || string.IsNullOrEmpty(cp.Sha256))
+                        break;
+                    if (cp.Downloaded - cp.SampleLength != expected)
+                        break;
+
+                    if (cp.SampleLength == FlushCheckpointIntervalBytes)
+                    {
+                        fullBlocks.Add(cp);
+                        expected = cp.Downloaded;
+                        covered = expected;
+                    }
+                    else
+                    {
+                        // Khối lẻ cuối: nếu đã khớp đúng flushed thì khỏi băm lại
+                        if (cp.Downloaded == flushed)
+                        {
+                            fullBlocks.Add(cp);
+                            alreadyExact = true;
+                        }
+                        break;
+                    }
+                }
+            }
+
+            if (alreadyExact || covered == flushed)
+            {
+                seg.SetContiguousCheckpoints(flushed, fullBlocks);
+                return;
+            }
+
+            var buf = new byte[HashReadBufferBytes];
             using (var rfs = new FileStream(TargetPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
             {
-                rfs.Seek(offset, SeekOrigin.Begin);
-                int totalRead = 0;
-                while (totalRead < sampleLen)
+                long pos = covered;
+                rfs.Seek(seg.Start + pos, SeekOrigin.Begin);
+
+                while (pos < flushed)
                 {
-                    int n = rfs.Read(sample, totalRead, sampleLen - totalRead);
-                    if (n <= 0) break;
-                    totalRead += n;
+                    int blockLen = (int)Math.Min(FlushCheckpointIntervalBytes, flushed - pos);
+                    int remaining = blockLen;
+                    string hash;
+
+                    using (var sha = SHA256.Create())
+                    {
+                        while (remaining > 0)
+                        {
+                            int toRead = Math.Min(buf.Length, remaining);
+                            int n = rfs.Read(buf, 0, toRead);
+                            if (n <= 0)
+                            {
+                                // Không đọc đủ byte như mong đợi -> dừng tại mốc khối hợp lệ trước đó
+                                seg.SetContiguousCheckpoints(pos, fullBlocks);
+                                return;
+                            }
+                            sha.TransformBlock(buf, 0, n, null, 0);
+                            remaining -= n;
+                        }
+                        sha.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
+                        hash = BitConverter.ToString(sha.Hash).Replace("-", "").ToLowerInvariant();
+                    }
+
+                    pos += blockLen;
+                    fullBlocks.Add(new SegmentCheckpoint
+                    {
+                        Downloaded = pos,
+                        SampleLength = blockLen,
+                        Sha256 = hash
+                    });
                 }
-                if (totalRead != sampleLen) return;
             }
 
-            string hash;
-            using (var sha = SHA256.Create())
-            {
-                hash = BitConverter.ToString(sha.ComputeHash(sample)).Replace("-", "").ToLowerInvariant();
-            }
-            seg.RecordFlushCheckpoint(flushed, sampleLen, hash);
+            seg.SetContiguousCheckpoints(flushed, fullBlocks);
         }
 
         private async Task<long> PumpAsync(HttpResponseMessage resp, Stream dest, Segment seg, CancellationToken ct)

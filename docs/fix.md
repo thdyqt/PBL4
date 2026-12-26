@@ -1,637 +1,272 @@
-# Những vấn đề cần chỉnh sửa, bổ sung
+# NHỮNG VẤN ĐỀ QUAN TRỌNG CẦN CHỈNH SỬA LẦN 2
 
-## A. Các yêu cầu bắt buộc
+## A. CÁC YÊU CẦU BẮT BUỘC
 
-### 1. Sửa cách sử dụng thuật ngữ Zero-Copy
+### 1. Đánh giá lại kết luận về khả năng tăng tốc tải về
 
-**Vị trí:** Mục 1.1.4, 2.4.2, 3.1.4 và Kết luận.
+> **Đây là vấn đề quan trọng nhất của báo cáo.**
 
-Đây là vấn đề kỹ thuật cần sửa đầu tiên.
+- **Vị trí:** Phần đánh giá hiệu năng.
+- **Mức độ:** Bắt buộc.
 
-Báo cáo gọi cơ chế sử dụng:
+Báo cáo có hai nhóm kết quả rất khác nhau:
+- **Kết quả sơ bộ:**
+  - Tăng tốc khoảng 7,18 lần.
+  - Tăng tốc khoảng 8,05 lần.
+- **Thử nghiệm có kiểm soát hơn** (30 lượt đo trên tệp 50 MiB): mức tăng tốc chỉ khoảng 1,03–1,08 lần (mức cải thiện chỉ khoảng 3–8%).
 
-```csharp
-FileStream.SetLength(totalBytes);
-FileStream.Seek(offset, SeekOrigin.Begin);
-FileStream.WriteAsync(...);
-```
+Đây là sự khác biệt rất lớn.
 
-là Zero-Copy.
+#### Vấn đề
+Không thể lấy kết quả tăng tốc 7–8 lần để đại diện cho hiệu năng chung nếu phép đo có kiểm soát chỉ cho thấy mức cải thiện nhỏ.
 
-Tuy nhiên, đây không phải là cơ chế Zero-Copy theo nghĩa thông thường trong hệ điều hành và lập trình mạng.
+Cần phân tích nguyên nhân:
+1. Máy chủ có giới hạn tốc độ mỗi kết nối không?
+2. Máy chủ có giới hạn tổng băng thông theo IP không?
+3. Có sử dụng cùng một tệp và cùng máy chủ không?
+4. Có ảnh hưởng của bộ nhớ đệm không?
+5. Các phép thử có được thực hiện xen kẽ để giảm sai lệch theo thời gian không?
+6. Số kết nối có giống nhau giữa các lượt thử không?
+7. Có tính cả thời gian khởi tạo kết nối và hoàn tất tệp không?
 
-Zero-Copy thường đề cập đến việc giảm hoặc loại bỏ các thao tác sao chép dữ liệu giữa những vùng nhớ trong quá trình truyền I/O, chẳng hạn thông qua các cơ chế như `sendfile`, `TransmitFile` hoặc các API tương ứng.
+#### Yêu cầu chỉnh sửa
+Bổ sung bảng tổng hợp:
 
-Trong khi đó, `FileStream.Seek` chỉ thay đổi vị trí ghi trong tệp.
+| Cấu hình | Số lần thử | Thời gian trung vị | Tốc độ trung bình | Mức tăng tốc |
+| :--- | :---: | :---: | :---: | :---: |
+| 1 kết nối | ≥10 | Đo thực tế | Đo thực tế | 1,00× |
+| 2 kết nối | ≥10 | Đo thực tế | Đo thực tế | Tính toán |
+| 4 kết nối | ≥10 | Đo thực tế | Đo thực tế | Tính toán |
+| 8 kết nối | ≥10 | Đo thực tế | Đo thực tế | Tính toán |
+| 16 kết nối | ≥10 | Đo thực tế | Đo thực tế | Tính toán |
 
-`FileStream.WriteAsync` vẫn thực hiện truyền dữ liệu từ bộ đệm của ứng dụng đến hệ thống I/O.
+Nên thử ít nhất hai môi trường:
+- Máy chủ không giới hạn tốc độ theo từng kết nối.
+- Máy chủ có giới hạn tốc độ theo từng kết nối.
 
-Cách gọi chính xác hơn:
+Nếu sử dụng máy chủ thử nghiệm tự quản lý, cần công bố cấu hình giới hạn băng thông.
 
-- Ghi trực tiếp vào tệp đích theo vị trí byte (Direct Segmented File Writing).
-- Hoặc: Ghi tệp truy cập ngẫu nhiên, không cần ghép các tệp phân đoạn.
-
-**Yêu cầu:**
-
-- [ ] Sửa thuật ngữ Zero-Copy trong toàn bộ báo cáo.
-- [ ] Giải thích sự khác biệt giữa:
-  - Zero-Copy.
-  - Buffered I/O.
-  - Unbuffered I/O.
-  - Random-access file writing.
-- [ ] Làm rõ dữ liệu được sao chép qua những bộ đệm nào.
-- [ ] Bổ sung sơ đồ đường đi dữ liệu từ socket đến ổ đĩa.
-- [ ] Giải thích chính xác lợi ích của việc không cần ghép tệp tạm.
-
-> **Đặc biệt:** Không nên tiếp tục khẳng định nhóm đã triển khai Zero-Copy nếu mã nguồn chỉ sử dụng `FileStream.Seek` và `WriteAsync`.
-
----
-
-### 2. Kiểm tra lại cơ chế cấp phát trước dung lượng tệp
-
-**Vị trí:** Mục 1.1.4 và 3.1.4.
-
-Báo cáo khẳng định `FileStream.SetLength()`:
-
-- Cấp phát trước một vùng cluster liên tục.
-- Loại bỏ hoàn toàn phân mảnh.
-- Kiểm tra được dung lượng trống ngay từ đầu.
-- Bảo đảm đủ không gian cho toàn bộ tệp.
-
-Những khẳng định này chưa chính xác.
-
-`SetLength()` thay đổi kích thước logic của tệp, nhưng không bảo đảm dữ liệu được cấp phát trong một vùng vật lý liên tục.
-
-Trên NTFS, kích thước logic và dung lượng thực sự đã cấp phát có thể khác nhau.
-
-**Yêu cầu:**
-
-- [ ] Phân biệt:
-  - Logical file size.
-  - Allocated size.
-  - Valid data length.
-- [ ] Giải thích `SetLength()` thực sự thực hiện những thao tác nào.
-- [ ] Kiểm tra khả năng phân mảnh tệp sau khi cấp phát.
-- [ ] Kiểm thử trên ổ đĩa có ít dung lượng trống.
-- [ ] Kiểm thử trường hợp `SetLength()` thành công nhưng ghi dữ liệu sau đó thất bại.
-- [ ] Không sử dụng ảnh Properties của Windows làm bằng chứng duy nhất cho việc cấp phát liên tục.
-
-> Báo cáo hiện sử dụng ảnh thuộc tính tệp để kết luận dữ liệu đã được cấp phát liền mạch. Bằng chứng này chưa đủ.
+**Yêu cầu quan trọng:** Sửa phần kết luận để phản ánh kết quả thực nghiệm có kiểm soát, không sử dụng kết quả sơ bộ như bằng chứng tăng tốc phổ quát.
 
 ---
 
-### 3. Kiểm tra tính đúng đắn của thuật toán Work Stealing
+### 2. Đánh giá lại kết luận về hiệu quả ghi đĩa
 
-**Vị trí:** Mục 2.4.2 và 3.1.3.
+- **Vị trí:** Phần đánh giá Disk I/O.
+- **Mức độ:** Bắt buộc.
 
-Nhóm sử dụng thuật toán chia đôi phân đoạn đang tải khi có Worker nhàn rỗi.
+Báo cáo có nhận định về lợi ích của việc ghi trực tiếp thay vì tải các phần riêng rồi hợp nhất. Tuy nhiên, phép thử đĩa có kiểm soát trên dữ liệu 1 GiB cho kết quả:
+- Hợp nhất dữ liệu: khoảng 1,922 giây.
+- Ghi trực tiếp: khoảng 5,319 giây.
+- Đồng bộ bổ sung: khoảng 0,555 giây.
 
-Trong đoạn mã:
+#### Vấn đề
+Các số liệu này chưa chứng minh ghi trực tiếp nhanh hơn trong mọi trường hợp. Đồng thời, cần phân biệt:
+- Thời gian tải dữ liệu từ mạng.
+- Thời gian ghi từng phần.
+- Thời gian hợp nhất.
+- Thời gian đồng bộ xuống đĩa.
+- Tổng thời gian hoàn thành.
 
-```csharp
-long next = Start + Interlocked.Read(ref _downloaded);
-long remaining = _end - next + 1;
-long splitPoint = next + remaining / 2;
+Việc không cần hợp nhất không đồng nghĩa chi phí I/O bằng 0.
 
-_end = splitPoint - 1;
-newSegment = new Segment(newIndex, splitPoint, oldEnd);
-```
-
-Về ý tưởng, thuật toán hợp lý.
-
-Tuy nhiên, cần kiểm tra vấn đề đồng bộ giữa Worker đang tải và Worker thực hiện chia đoạn.
-
-Tình huống cần xem xét:
-
-- Worker A đang tải segment `[0, 999]`.
-- Worker A đã tải đến byte 400.
-- Worker B chia segment tại byte 700.
-- Worker A vẫn đang có một HTTP response được yêu cầu đến byte 999.
-- Worker B bắt đầu tải từ byte 700.
-
-Nếu Worker A không cập nhật giới hạn đọc và ghi sau khi segment bị chia, hai Worker có thể ghi chồng lấn.
-
-**Yêu cầu:**
-
-- [ ] Làm rõ Worker A có kiểm tra lại `EndOffset` sau mỗi lần đọc hay không.
-- [ ] Xác định cách xử lý HTTP response đã được mở trước khi chia segment.
-- [ ] Kiểm tra khả năng hai Worker ghi cùng một vùng byte.
-- [ ] Kiểm tra khả năng bỏ sót byte.
-- [ ] Kiểm thử nhiều Worker đồng thời yêu cầu chia một segment.
-- [ ] Kiểm thử khi một Worker bị lỗi ngay sau khi chia segment.
-- [ ] Kiểm thử Pause trong lúc đang chia segment.
-- [ ] Kết quả cần bổ sung: Bảng kiểm tra tính bao phủ của các segment trước và sau Work Stealing.
-
-Các điều kiện bắt buộc:
-
-$$\bigcup_i [Start_i, End_i] = [0, L-1]$$
-
-và các khoảng không được chồng lấn.
-
-> **Đặc biệt:** Cần chứng minh các điều kiện này vẫn đúng khi nhiều Worker hoạt động đồng thời.
+#### Yêu cầu
+1. Đo tổng thời gian hoàn thành của hai phương pháp.
+2. Sử dụng cùng kích thước tệp.
+3. Sử dụng cùng thiết bị lưu trữ.
+4. Kiểm soát ảnh hưởng của bộ nhớ đệm.
+5. Đo lượng dữ liệu thực tế được ghi.
+6. Phân biệt ghi logic và ghi vật lý.
+7. Không khẳng định giảm 50% hao mòn ổ đĩa nếu chưa có bằng chứng.
 
 ---
 
-### 4. Kiểm chứng cơ chế Resume sau mất điện
+### 3. Hoàn thiện kiểm tra tính toàn vẹn khi máy chủ thay đổi nội dung
 
-**Vị trí:** Mục 2.5 và 3.1.5.
+- **Vị trí:** HTTP Range và Resume.
+- **Mức độ:** Bắt buộc.
 
-Đây là một vấn đề rất quan trọng đối với ứng dụng tải tệp.
+Đây là vấn đề trực tiếp ảnh hưởng đến độ tin cậy của sản phẩm.
 
-Nhóm sử dụng SQLite WAL kết hợp `.dlmeta` để lưu tiến độ.
+#### Tình huống
+Giả sử ứng dụng tải tệp 1 GiB bằng tám kết nối. Sau khi tải được 500 MiB, máy chủ cập nhật tệp tại cùng URL. Ứng dụng tiếp tục tải các phần còn lại.
 
-Tuy nhiên, báo cáo khẳng định cơ chế này bảo đảm không mất dữ liệu ngay cả khi mất điện đột ngột.
+Nếu không kiểm tra phiên bản tài nguyên, tệp cuối cùng có thể chứa:
+- 500 MiB của phiên bản cũ.
+- 524 MiB của phiên bản mới.
 
-Khẳng định đó chưa được chứng minh đầy đủ.
+Tệp có thể đủ kích thước nhưng không hợp lệ.
 
-**Vấn đề:** Tiến độ ghi nhận trong SQLite có thể không tương ứng với dữ liệu thực sự đã được lưu bền vững trên ổ đĩa.
-
-Ví dụ:
-
-1. Worker ghi 1 MB dữ liệu.
-2. `WriteAsync()` hoàn tất.
-3. Metadata ghi nhận đã tải thêm 1 MB.
-4. Hệ thống mất điện trước khi dữ liệu được ghi bền vững xuống thiết bị.
-5. Khi khởi động lại, ứng dụng bỏ qua 1 MB đã được ghi nhận.
-6. Kết quả là tệp có thể chứa dữ liệu không hợp lệ trong vùng đó.
-
-Đặc biệt, báo cáo sử dụng:
-
-```sql
-PRAGMA journal_mode = WAL;
-PRAGMA synchronous = NORMAL;
-```
-
-Cấu hình này có những đánh đổi về độ bền vững khi mất điện.
-
-**Yêu cầu:**
-
-- [ ] Phân biệt hoàn tất `WriteAsync()` với dữ liệu đã được ghi bền vững.
-- [ ] Giải thích vai trò của `Flush()` và `Flush(true)`.
-- [ ] Làm rõ thời điểm cập nhật metadata.
-- [ ] Xác định cách khôi phục khi metadata đi trước dữ liệu.
-- [ ] Kiểm thử cưỡng bức tắt tiến trình.
-- [ ] Kiểm thử khởi động lại hệ điều hành.
-- [ ] Nếu có điều kiện, kiểm thử mất nguồn trên môi trường thử nghiệm phù hợp.
-- [ ] Bổ sung cơ chế xác minh lại dữ liệu đã tải trước khi Resume.
-
-> **Đặc biệt:** Không nên khẳng định Resume chính xác từng byte sau mất điện nếu chỉ dựa vào con trỏ `DownloadedBytes`.
+#### Yêu cầu
+1. Kiểm tra `ETag` và `Last-Modified`.
+2. Ưu tiên Strong `ETag` khi xác thực tài nguyên.
+3. Sử dụng `If-Range` phù hợp.
+4. Xử lý khi máy chủ trả HTTP `200` thay vì `206`.
+5. Xử lý khi `Content-Range` không đúng.
+6. Hủy hoặc tải lại khi không chứng minh được tính nhất quán.
+7. Kiểm tra SHA-256 nếu có giá trị băm tin cậy.
 
 ---
 
-### 5. Làm rõ giới hạn của cơ chế ghi nguyên tử `.dlmeta`
+### 4. Hoàn thiện kiểm tra dữ liệu khi Resume
 
-**Vị trí:** Mục 3.1.5.
+- **Vị trí:** Phần Crash Recovery.
+- **Mức độ:** Bắt buộc.
 
-Nhóm sử dụng:
+Báo cáo mô tả cơ chế kiểm tra một phần dữ liệu ở cuối vùng đã tải, với phạm vi khoảng 64 KiB. Cơ chế này có giá trị trong việc phát hiện một số lỗi ghi hoặc sai lệch dữ liệu gần checkpoint. Tuy nhiên, nó không thể phát hiện mọi lỗi xảy ra ở những vùng dữ liệu trước đó.
 
-```csharp
-File.WriteAllText(tmp, ...);
+#### Yêu cầu
+Tạo các tình huống:
+1. Thay đổi một byte ở đầu tệp.
+2. Thay đổi một byte ở giữa tệp.
+3. Thay đổi một byte ở cuối tệp.
+4. Làm hỏng metadata.
+5. Dừng tiến trình ngay sau khi cập nhật metadata.
+6. Dừng tiến trình khi dữ liệu chưa được đồng bộ xuống đĩa.
+7. Thay đổi nội dung trên máy chủ trước khi Resume.
 
-if (File.Exists(path))
-    File.Replace(tmp, path, null);
-else
-    File.Move(tmp, path);
-```
-
-Cách làm này giúp giảm nguy cơ metadata bị ghi dở.
-
-Tuy nhiên, cần phân biệt:
-
-- Atomic replacement.
-- Durability.
-- Consistency giữa metadata và dữ liệu.
-- Khả năng khôi phục sau mất điện.
-
-`File.Replace()` không tự động chứng minh mọi dữ liệu liên quan đã được ghi bền vững xuống thiết bị.
-
-**Yêu cầu:**
-
-- [ ] Giải thích cơ chế ghi tệp tạm và thay thế.
-- [ ] Kiểm tra khi ứng dụng bị dừng giữa các bước.
-- [ ] Kiểm tra khi tệp `.tmp` tồn tại sau sự cố.
-- [ ] Xác định cách lựa chọn metadata hợp lệ khi có nhiều phiên bản.
-- [ ] Kiểm tra trường hợp SQLite và `.dlmeta` có tiến độ khác nhau.
-- [ ] Bổ sung cơ chế phát hiện metadata bị hỏng.
-- [ ] Nên bổ sung một bảng mô tả các tình huống lỗi và cách phục hồi.
+Với mỗi trường hợp, ghi rõ:
+- Lỗi có được phát hiện không?
+- Ứng dụng tiếp tục hay tải lại?
+- Tệp cuối cùng có đúng SHA-256 không?
+- Có mất dữ liệu đã tải hợp lệ không?
 
 ---
 
-### 6. Kiểm tra lại cơ chế HTTP Range và If-Range
+### 5. Khắc phục lỗi lập lịch tải
 
-**Vị trí:** Mục 1.2.2, 2.4.1 và 3.1.2.
+- **Vị trí:** Phần kiểm thử Scheduler.
+- **Mức độ:** Bắt buộc.
 
-Nhóm sử dụng HEAD và GET Range để xác định khả năng tải song song.
+Báo cáo đã nhận diện tình huống khởi động lại ứng dụng trong cùng phút có thể làm tác vụ được kích hoạt lại. Đồng thời, việc đánh thức máy từ Sleep chưa được xử lý đầy đủ.
 
-Tuy nhiên, cần làm rõ một số vấn đề.
+#### Yêu cầu
+1. Lưu trạng thái thực hiện của từng lịch.
+2. Tránh kích hoạt trùng cùng một lần chạy.
+3. Kiểm thử khởi động lại ứng dụng trước và sau thời điểm lịch.
+4. Kiểm thử Windows Sleep/Resume.
+5. Kiểm thử thay đổi giờ hệ thống.
+6. Kiểm thử lịch khi ứng dụng không chạy.
 
-- **Thứ nhất:** `Accept-Ranges` không phải là điều kiện duy nhất để xác định hỗ trợ Range. Một máy chủ có thể hỗ trợ Range dù không trả về `Accept-Ranges: bytes`. Ngược lại, ứng dụng vẫn phải kiểm tra kết quả thực tế của từng request.
-- **Thứ hai:** Mỗi phản hồi HTTP 206 cần được xác minh. Không nên chỉ dựa vào mã trạng thái 206.
-
-**Yêu cầu:**
-
-- [ ] Kiểm tra `Content-Range`.
-- [ ] Xác minh Start và End đúng với yêu cầu.
-- [ ] Kiểm tra tổng kích thước tệp.
-- [ ] Kiểm tra dữ liệu nhận không vượt quá giới hạn segment.
-- [ ] Kiểm tra `Content-Encoding`.
-- [ ] Xử lý trường hợp máy chủ trả HTTP 200 thay vì 206.
-- [ ] Xử lý HTTP 416.
-- [ ] Kiểm tra ETag yếu và ETag mạnh.
-- [ ] Kiểm thử khi nội dung tệp thay đổi trong lúc đang tải.
-
-> **Đặc biệt:** Cần kiểm tra cách xử lý khi một segment nhận HTTP 200 OK trong khi các segment khác đã tải thành công. Nếu ứng dụng không hủy và thiết lập lại trạng thái phù hợp, dữ liệu có thể bị ghi sai vị trí.
+Cần xác định rõ chính sách:
+- Bỏ qua tác vụ đã quá hạn.
+- Chạy bù khi ứng dụng khởi động.
+- Chạy đúng một lần cho mỗi lịch.
 
 ---
 
-### 7. Kiểm tra cơ chế bảo vệ IPC giữa Browser Extension và Desktop
+### 6. Làm rõ phạm vi hỗ trợ FTP và Proxy
 
-**Vị trí:** Mục 2.4.3 và 3.1.6.
+- **Vị trí:** Phần kiểm thử FTP/Proxy.
+- **Mức độ:** Bắt buộc làm rõ, không bắt buộc mở rộng chức năng.
 
-Nhóm sử dụng máy chủ HTTP nội bộ tại `127.0.0.1:8989` và kiểm tra CORS Origin.
+Báo cáo ghi nhận:
+- SOCKS5 chưa được hỗ trợ.
+- FTP `REST` có trường hợp nhận phản hồi `502`.
+- HTTPS qua HTTP `CONNECT` Proxy mới được kiểm chứng một phần.
 
-Tuy nhiên, CORS không phải là cơ chế xác thực danh tính của ứng dụng gửi request.
+Nhóm cần lựa chọn một trong hai hướng:
 
-Báo cáo cho biết chỉ chấp nhận Origin có dạng:
+- **Hướng 1: Hoàn thiện chức năng**
+  - Xử lý FTP `REST` không được hỗ trợ.
+  - Kiểm thử HTTP `CONNECT` Proxy.
+  - Kiểm thử Proxy Authentication.
+  - Bổ sung SOCKS5 nếu thực sự thuộc phạm vi sản phẩm.
 
-- `chrome-extension://`
-- `edge-extension://`
+- **Hướng 2: Thu hẹp phạm vi hỗ trợ**
+  - Không quảng bá SOCKS5 nếu chưa triển khai.
+  - Ghi rõ giới hạn FTP Resume.
+  - Phân biệt HTTP Proxy và HTTPS qua `CONNECT`.
+  - Hiển thị thông báo khi cấu hình không được hỗ trợ.
 
-Cách kiểm tra này chưa đủ chặt chẽ nếu chỉ dựa vào tiền tố.
-
-**Yêu cầu:**
-
-- [ ] Làm rõ cách xác thực Browser Extension.
-- [ ] Chỉ cho phép Extension ID đã đăng ký.
-- [ ] Bổ sung token xác thực giữa Extension và Desktop.
-- [ ] Kiểm thử request từ một tiến trình cục bộ không phải Extension.
-- [ ] Kiểm thử request với Origin giả mạo.
-- [ ] Giới hạn kích thước JSON.
-- [ ] Kiểm tra URL đầu vào trước khi tạo tác vụ tải.
-- [ ] Không ghi Cookie hoặc token nhạy cảm vào log.
-
-> **Đặc biệt:** Cần đánh giá nguy cơ một chương trình khác trên cùng máy gửi request trực tiếp đến cổng 8989.
+> *Ghi chú: Với PBL4, nên nghiêng về hướng 2 nếu thời gian còn hạn chế.*
 
 ---
 
-### 8. Kiểm tra việc xử lý Cookie và thông tin xác thực
+### 7. Kiểm chứng an toàn của cơ chế IPC
 
-**Vị trí:** Mục 1.3.3 và 3.1.6.
+- **Vị trí:** Phần kiểm thử IPC.
+- **Mức độ:** Bắt buộc làm rõ mô hình bảo mật.
 
-Nhóm cho biết Browser Extension gửi:
+Nhóm cần kiểm tra thêm:
+1. Tiến trình khác cùng tài khoản Windows có thể truy cập IPC không?
+2. Token xác thực được lưu ở đâu?
+3. Token có thể bị đọc từ tệp cấu hình không?
+4. Có giới hạn quyền truy cập Named Pipe không?
+5. Có kiểm tra kích thước thông điệp không?
+6. Khi ứng dụng nhận không hoạt động, Extension xử lý thế nào?
 
-- URL.
-- Cookie.
-- Referrer.
-
-đến ứng dụng Desktop.
-
-Đây là các thông tin có thể chứa dữ liệu xác thực nhạy cảm.
-
-**Yêu cầu:**
-
-- [ ] Làm rõ Extension lấy Cookie bằng cách nào.
-- [ ] Kiểm tra các quyền khai báo trong Manifest V3.
-- [ ] Xác định phạm vi website được phép thu thập Cookie.
-- [ ] Làm rõ Cookie có được lưu vào SQLite không.
-- [ ] Kiểm tra nguy cơ lộ Cookie qua log.
-- [ ] Bảo đảm Cookie chỉ được gửi đến đúng máy chủ đích.
-- [ ] Kiểm thử redirect sang domain khác.
-- [ ] Làm rõ cách xử lý Cookie hết hạn.
-
-> **Đặc biệt:** Không nên chuyển tiếp toàn bộ Cookie sang mọi URL sau redirect.
+Đặc biệt, cần phân biệt bảo vệ trước tiến trình thuộc tài khoản Windows khác với tiến trình độc hại chạy dưới cùng tài khoản.
 
 ---
 
-### 9. Kiểm tra tính đúng đắn của cơ chế quét mã độc
+### 8. Bổ sung bằng chứng cho các chỉ tiêu phi chức năng
 
-**Vị trí:** Mục 3.1.6.
+- **Vị trí:** Phần tổng hợp kết quả.
+- **Mức độ:** Bắt buộc chỉnh sửa cách diễn giải.
 
-Nhóm sử dụng Microsoft Defender CLI:
+Báo cáo có những nhận định như:
+- Hoàn thành 100%.
+- Giao diện đạt 60 FPS.
 
-```bash
-MpCmdRun.exe -Scan -ScanType 3 -File "..." -DisableRemediation
-```
+Tuy nhiên, chưa có bằng chứng đo lường đầy đủ tương ứng.
 
-Sau đó dựa vào Exit Code để kết luận tệp an toàn hoặc nguy hiểm.
-
-Tuy nhiên, cần kiểm tra lại cách diễn giải mã thoát và trạng thái quét.
-
-**Yêu cầu:**
-
-- [ ] Kiểm tra mã thoát thực tế của `MpCmdRun.exe`.
-- [ ] Phân biệt:
-  - Quét hoàn tất và không phát hiện mã độc.
-  - Phát hiện mã độc.
-  - Quét thất bại.
-  - Defender không khả dụng.
-- [ ] Làm rõ tác dụng của `-DisableRemediation`.
-- [ ] Kiểm tra khi Defender bị tắt.
-- [ ] Kiểm tra khi tệp bị khóa.
-- [ ] Bổ sung log quét thực tế.
-- [ ] Không hiển thị “Tệp an toàn” chỉ vì không phát hiện mã độc.
-
-Nên sử dụng thông báo:
-
-> Không phát hiện mối đe dọa trong lần quét hiện tại.
-
-Thay vì khẳng định tệp hoàn toàn an toàn.
+#### Yêu cầu
+- **Đối với tỷ lệ hoàn thành:**
+  - Công bố tổng số tác vụ.
+  - Số thành công.
+  - Số thất bại.
+  - Số bị hủy.
+  - Số phải thử lại.
+- **Đối với giao diện:**
+  - Đo thời gian phản hồi khi thêm tác vụ.
+  - Đo độ trễ nút Pause/Resume.
+  - Đo độ trễ khi cập nhật 50–100 tác vụ.
+  - Nếu khẳng định 60 FPS, cần đo frame time hoặc FPS thực tế.
 
 ---
 
-## B. Các vấn đề cần chỉnh sửa về thực nghiệm
-
-### 10. Kiểm chứng kết quả tăng tốc 7 đến 8 lần
-
-**Vị trí:** Mục 3.2.2.
-
-Báo cáo ghi:
-
-| Phương pháp | Thời gian |
-|---|---|
-| Chrome | 1062 giây |
-| DUT 1 luồng | 1015 giây |
-| DUT 2 luồng | 528 giây |
-| DUT 4 luồng | 276 giây |
-| DUT 8 luồng | 148 giây |
-| DUT 16 luồng | 132 giây |
-
-Những số liệu này cho thấy mức cải thiện rất lớn.
-
-Tuy nhiên, cần làm rõ:
-
-- Có thực sự tải cùng một URL cuối cùng không?
-- Có cùng máy chủ CDN không?
-- Có cùng thời điểm thử nghiệm không?
-- Có cùng giao thức HTTP không?
-- Có cùng điều kiện mạng không?
-- Có bị giới hạn tốc độ theo kết nối không?
-
-**Yêu cầu:**
-
-- [ ] Bổ sung URL thử nghiệm và thời điểm đo.
-- [ ] Ghi nhận địa chỉ IP máy chủ.
-- [ ] Ghi nhận HTTP version.
-- [ ] Đo RTT thực tế.
-- [ ] Đo băng thông khả dụng.
-- [ ] Lặp lại từng cấu hình ít nhất năm lần.
-- [ ] Công bố toàn bộ số liệu từng lần đo.
-- [ ] Tính trung bình và độ lệch chuẩn.
-- [ ] Thực hiện thử nghiệm theo thứ tự ngẫu nhiên để giảm ảnh hưởng thời điểm mạng.
-- [ ] Bổ sung biểu đồ thời gian tải theo số luồng.
-
-> **Quan trọng:** Cần phân biệt kết quả tăng tốc trong một điều kiện cụ thể với khả năng tăng tốc phổ quát của phần mềm.
-
----
-
-### 11. Làm rõ cơ sở lý thuyết giải thích mức tăng tốc
-
-**Vị trí:** Mục 1.2.1 và 3.2.2.
-
-Báo cáo giải thích rằng tốc độ tải một kết nối bị giới hạn bởi:
-
-$$Throughput \leq \frac{TCPWindow}{RTT}$$
-
-Đây là một quan hệ có ý nghĩa trong những điều kiện nhất định.
-
-Tuy nhiên, không thể sử dụng công thức này để kết luận rằng mọi kết nối TCP đơn đều bị giới hạn nghiêm trọng trên mạng có RTT cao.
-
-TCP hiện đại có:
-
-- Window Scaling.
-- Receive Window Autotuning.
-- Các thuật toán điều khiển tắc nghẽn.
-- Các cơ chế tối ưu truyền dữ liệu.
-
-**Yêu cầu:**
-
-- [ ] Đo TCP Receive Window thực tế.
-- [ ] Phân biệt giới hạn do TCP Window và giới hạn do máy chủ.
-- [ ] Kiểm tra máy chủ có giới hạn tốc độ theo kết nối không.
-- [ ] Bổ sung kết quả đo thông lượng một kết nối bằng công cụ độc lập.
-- [ ] Giải thích tại sao Chrome chỉ đạt khoảng 3,5 MB/s.
-- [ ] Không quy toàn bộ nguyên nhân cho RTT nếu chưa có bằng chứng.
-
----
-
-### 12. Kiểm tra tính nhất quán của số liệu
-
-**Vị trí:** Chương 2 và Chương 3.
-
-Báo cáo có một số điểm chưa thống nhất.
-
-- **Thứ nhất — Số luồng tối đa:** Mục tiêu đề tài ghi 1 đến 16 luồng. Phần yêu cầu chức năng ghi 1 đến 32 luồng. Use Case và giao diện ghi 1 đến 16 luồng.
-  - **Yêu cầu:** Thống nhất giới hạn thực tế của phần mềm.
-- **Thứ hai — Kích thước segment tối thiểu:** Phần mục tiêu đề cập ngưỡng 512 KB. Phần thuật toán có `MinSegmentSize` 256 KB. Work Stealing sử dụng `MinSplitSize` 512 KB.
-  - Hai ngưỡng có thể phục vụ các mục đích khác nhau, nhưng cần giải thích rõ.
-- **Thứ ba — Cấu hình số luồng tối ưu:** Báo cáo kết luận tám luồng là tối ưu, nhưng bảng thực nghiệm cho thấy 16 luồng có thời gian tải thấp hơn.
-  - Cần làm rõ tiêu chí tối ưu:
-    - Thời gian tải ngắn nhất.
-    - Mức sử dụng CPU.
-    - Số kết nối.
-    - Mức tiêu thụ tài nguyên.
-    - Hiệu quả tăng tốc trên mỗi kết nối.
-  - Không nên sử dụng thuật ngữ “tối ưu” khi chưa xác định hàm mục tiêu.
-
----
-
-### 13. Kiểm tra lại bảng đánh giá I/O
-
-**Vị trí:** Bảng 8.
-
-Báo cáo ghi:
-
-- Ghi tệp tạm: 190,5 giây.
-- Ghi trực tiếp: 148 giây.
-- Mức cải thiện: 28,7%.
-
-Tuy nhiên:
-
-$$\frac{190.5 - 148}{190.5} \times 100\% \approx 22.31\%$$
-
-Như vậy, nếu lấy thời gian phương pháp cũ làm cơ sở, mức giảm thời gian là khoảng 22,3%, không phải 28,7%.
-
-Con số 28,7% tương ứng với tỷ lệ thời gian tiết kiệm so với thời gian của phương pháp mới.
-
-**Yêu cầu:**
-
-- [ ] Sửa lại cách tính phần trăm cải thiện.
-- [ ] Ghi rõ mẫu số của công thức.
-- [ ] Phân biệt giảm thời gian với tăng tốc độ.
-- [ ] Bổ sung log đo thời gian ghép tệp.
-- [ ] Làm rõ phương pháp ghi tệp tạm được dùng để đối chứng.
-- [ ] Kiểm tra lại kết luận giảm 50% hao mòn SSD.
-
-> **Đặc biệt:** Giảm lượng dữ liệu ghi ở tầng ứng dụng không đồng nghĩa trực tiếp với giảm đúng 50% hao mòn vật lý của SSD.
-
----
-
-### 14. Bổ sung kiểm thử khi tệp nguồn thay đổi trong quá trình tải
-
-**Vị trí:** Mục 2.4 và 3.1.
-
-Nhóm tập trung vào việc kiểm tra ETag khi Resume.
-
-Tuy nhiên, tệp nguồn có thể thay đổi ngay trong lúc các Worker đang tải song song.
-
-**Yêu cầu:**
-
-- [ ] Kiểm thử tệp nguồn bị thay đổi giữa các request Range.
-- [ ] Kiểm thử ETag thay đổi.
-- [ ] Kiểm thử `Last-Modified` thay đổi.
-- [ ] Kiểm thử `Content-Length` thay đổi.
-- [ ] Kiểm thử máy chủ trả dữ liệu không đúng `Content-Range`.
-- [ ] Kiểm tra cơ chế hủy toàn bộ tác vụ khi phát hiện phiên bản không nhất quán.
-- [ ] Cần chứng minh tất cả các segment thuộc cùng một phiên bản nội dung.
-
----
-
-### 15. Bổ sung kiểm thử giới hạn băng thông
-
-**Vị trí:** Mục 2.4.5 và 3.1.6.
-
-Nhóm sử dụng Token Bucket để giới hạn tốc độ tải.
-
-Tuy nhiên, báo cáo chưa có bảng thực nghiệm riêng chứng minh tính chính xác của chức năng này.
-
-**Yêu cầu:**
-
-- [ ] Kiểm thử với các giới hạn:
-  - 1 MB/s.
-  - 5 MB/s.
-  - 10 MB/s.
-- [ ] Ở các cấu hình:
-  - Một tác vụ, một luồng.
-  - Một tác vụ, tám luồng.
-  - Hai tác vụ, mỗi tác vụ bốn luồng.
-- [ ] Đo tốc độ trung bình trong ít nhất 60 giây.
-- [ ] Cần kiểm tra giới hạn được áp dụng cho từng luồng, từng tác vụ hay toàn bộ ứng dụng.
-
----
-
-### 16. Bổ sung kiểm thử hàng đợi và lập lịch
-
-**Vị trí:** Mục 2.4.5, 2.4.6 và 3.1.6.
-
-Nhóm đã triển khai hàng đợi và lập lịch, nhưng chưa có bằng chứng kiểm thử đầy đủ.
-
-**Yêu cầu:**
-
-- [ ] Thêm 10 tác vụ với giới hạn hai tác vụ đồng thời.
-- [ ] Kiểm tra thứ tự FIFO.
-- [ ] Kiểm tra khi một tác vụ thất bại.
-- [ ] Kiểm tra khi người dùng hủy tác vụ.
-- [ ] Kiểm tra khi thay đổi giới hạn số tác vụ.
-- [ ] Kiểm tra khi đến giờ hẹn nhưng máy tính đang Sleep.
-- [ ] Kiểm tra khi thay đổi giờ hệ thống.
-- [ ] Kiểm tra khi ứng dụng được khởi động lại.
-- [ ] Cần phân biệt lập lịch khi ứng dụng đang chạy với khả năng tự đánh thức máy tính để bắt đầu tải.
-
----
-
-### 17. Kiểm tra chức năng FTP và Proxy
-
-**Vị trí:** Mục 1.2.3 và 3.1.6.
-
-Báo cáo mô tả hỗ trợ FTP và Proxy, nhưng phần thực nghiệm tập trung chủ yếu vào HTTP/HTTPS.
-
-**Yêu cầu:**
-
-- Đối với FTP:
-  - [ ] Kiểm thử FTP Passive Mode.
-  - [ ] Kiểm thử REST/RETR.
-  - [ ] Kiểm thử Resume.
-  - [ ] Kiểm thử nhiều kết nối đồng thời.
-  - [ ] Kiểm thử khi máy chủ không hỗ trợ REST.
-- Đối với Proxy:
-  - [ ] Kiểm thử HTTP Proxy.
-  - [ ] Kiểm thử HTTPS qua CONNECT.
-  - [ ] Kiểm thử SOCKS5.
-  - [ ] Kiểm thử Proxy yêu cầu xác thực.
-  - [ ] Kiểm thử Proxy bị mất kết nối.
-
-Nếu chưa kiểm thử đầy đủ, cần ghi rõ phạm vi hỗ trợ thực tế.
-
----
-
-## IV. Các vấn đề cần chỉnh sửa về tính khoa học và hình thức
-
-### 1. Rà soát các khẳng định chưa chính xác
-
-| Nội dung hiện tại | Yêu cầu chỉnh sửa |
-|---|---|
-| Zero-Copy bằng `FileStream.Seek` | Ghi trực tiếp theo offset |
-| `SetLength` loại bỏ hoàn toàn phân mảnh | Chỉ khẳng định thay đổi kích thước logic và có thể hỗ trợ chuẩn bị tệp |
-| Resume không mất một byte | Giới hạn theo phạm vi kiểm thử |
-| SQLite WAL bảo đảm tuyệt đối khi mất điện | Làm rõ điều kiện durability |
-| Tăng tốc 7 đến 8 lần | Nêu rõ điều kiện thực nghiệm |
-| Giảm 50% hao mòn SSD | Phân biệt lượng ghi logic và hao mòn vật lý |
-| Tệp an toàn 100% khi hash khớp | Chỉ xác nhận khớp với mã băm tham chiếu |
-| Hoàn thành 100% chức năng | Bổ sung minh chứng kiểm thử |
-
----
-
-### 2. Bổ sung bảng kiểm thử chi tiết
-
-Nên xây dựng bảng:
-
-| Mã | Kịch bản | Kết quả mong đợi |
-|---|---|---|
-| TC01 | Server hỗ trợ Range | Tải đa luồng thành công |
-| TC02 | Server không hỗ trợ Range | Chuyển về một luồng |
-| TC03 | Server trả sai `Content-Range` | Từ chối dữ liệu |
-| TC04 | Hai Worker chia cùng segment | Không chồng lấn byte |
-| TC05 | Mất mạng khi tải 50% | Resume chính xác |
-| TC06 | Tệp nguồn thay đổi | Không ghép dữ liệu khác phiên bản |
-| TC07 | Metadata bị hỏng | Phát hiện và xử lý an toàn |
-| TC08 | Giới hạn 5 MB/s | Tổng tốc độ tuân thủ giới hạn |
-| TC09 | Proxy yêu cầu xác thực | Xử lý đúng |
-| TC10 | Tệp tải bị phát hiện mã độc | Cảnh báo đúng trạng thái |
-
-Mỗi kịch bản cần có:
-
-- [ ] Điều kiện đầu vào.
-- [ ] Các bước thực hiện.
-- [ ] Kết quả mong đợi.
-- [ ] Kết quả thực tế.
-- [ ] Log hoặc minh chứng.
-- [ ] Kết luận đạt/không đạt.
-
----
-
-### 3. Bổ sung quá trình thực hiện PBL
-
-Báo cáo hiện tập trung nhiều vào sản phẩm và công nghệ, chưa làm rõ đóng góp của từng thành viên.
-
-**Yêu cầu:**
-
-- [ ] Kế hoạch thực hiện.
-- [ ] Phân công công việc.
-- [ ] Tiến độ từng giai đoạn.
-- [ ] Khó khăn kỹ thuật.
-- [ ] Quá trình tìm lỗi và khắc phục.
-- [ ] Minh chứng commit Git.
-- [ ] Bài học kinh nghiệm.
-
-Nên làm rõ thành viên nào trực tiếp xây dựng:
-
-- HTTP Range Engine.
-- Work Stealing.
-- Resume.
-- SQLite.
-- Browser Extension.
-- WebView2.
-- Bộ kiểm thử.
-
----
-
-### 4. Rà soát hình thức và tài liệu tham khảo
-
-- [ ] Hoàn thiện thông tin trang bìa.
-- [ ] Kiểm tra mục lục.
-- [ ] Chuẩn hóa công thức toán học.
-- [ ] Rà soát các bảng có số liệu không thống nhất.
-- [ ] Bổ sung nguồn số liệu thống kê Internet.
-- [ ] Kiểm tra lại các thuật ngữ kỹ thuật.
-- [ ] Bổ sung thông tin phiên bản mã nguồn.
-- [ ] Làm rõ công cụ đo và điều kiện thực nghiệm.
+## V. CÁC NỘI DUNG NÊN BỔ SUNG
+
+### 1. Kiểm thử Windows Defender
+Nhóm đã thực hiện bảy tình huống kiểm thử. Tuy nhiên, cần phân biệt lỗi truy cập tệp được mô phỏng với việc Windows Defender thực sự cách ly tệp.
+
+Nên bổ sung kiểm thử an toàn bằng tệp thử nghiệm **EICAR** trong môi trường được phép, hoặc ghi rõ chưa kiểm chứng tình huống Defender thực sự phát hiện và cách ly. **Không nên sử dụng mã độc thật.**
+
+### 2. Kiểm thử giới hạn tốc độ trong điều kiện tải song song
+Nên đo các mức:
+- 1 kết nối.
+- 4 kết nối.
+- 8 kết nối.
+- 16 kết nối.
+
+Với giới hạn:
+- 2 MiB/s.
+- 5 MiB/s.
+- 10 MiB/s.
+
+Cần kiểm tra tổng tốc độ của tất cả kết nối, không chỉ từng kết nối riêng lẻ.
+
+### 3. Đối chiếu với công cụ tải về khác
+Báo cáo đã có phép đo đối chứng với `curl`. Nên phân biệt rõ:
+- `curl` một kết nối.
+- DUT Download Accelerator một kết nối.
+- DUT Download Accelerator nhiều kết nối.
+
+Không nên diễn giải kết quả so với `curl` thành kết quả so với Chrome nếu không đo Chrome trực tiếp.
+
+### 4. Chuẩn hóa thông tin môi trường kiểm thử
+Cần công bố:
+- Phiên bản Windows.
+- CPU.
+- RAM.
+- Loại ổ đĩa.
+- Loại kết nối mạng.
+- Tốc độ đường truyền.
+- Máy chủ HTTP.
+- Kích thước tệp.
+- Số kết nối.
+- Cấu hình giới hạn băng thông.
+- Phiên bản mã nguồn.
+
+Nhóm đã bổ sung thông tin quản lý mã nguồn với commit `824d052` và 98 commit trong quá trình thực hiện. Nên gắn kết quả kiểm thử cuối cùng với đúng phiên bản mã nguồn được bàn giao.

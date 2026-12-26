@@ -8,7 +8,7 @@ using System.Text.Json;
 
 namespace WindowsFormsApp.Download
 {
-    /// <summary>Mốc kiểm chứng dữ liệu đã flush xuống đĩa bằng SHA-256 của đuôi sample.</summary>
+    /// <summary>Mốc kiểm chứng dữ liệu đã flush xuống đĩa bằng SHA-256 (trọn khối 2 MiB liên tục từ offset 0).</summary>
     public sealed class SegmentCheckpoint
     {
         public long Downloaded { get; set; }
@@ -334,54 +334,78 @@ namespace WindowsFormsApp.Download
 
                     if (seg.Checkpoints != null && seg.Checkpoints.Count > 0)
                     {
-                        var candidates = seg.Checkpoints
+                        var validAsc = seg.Checkpoints
                             .Where(cp => cp != null
                                       && cp.Downloaded > 0
                                       && cp.Downloaded <= safeUpper
                                       && cp.SampleLength > 0
                                       && cp.SampleLength <= cp.Downloaded
                                       && !string.IsNullOrEmpty(cp.Sha256))
-                            .OrderByDescending(cp => cp.Downloaded)
+                            .OrderBy(cp => cp.Downloaded)
                             .ToList();
 
-                        foreach (var cp in candidates)
+                        bool isFullCoverageFromZero = validAsc.Count > 0
+                            && (validAsc[0].Downloaded - validAsc[0].SampleLength == 0);
+
+                        var readBuf = new byte[65536];
+
+                        if (isFullCoverageFromZero)
                         {
-                            long sampleEnd = seg.Start + cp.Downloaded;
-                            long sampleStart = sampleEnd - cp.SampleLength;
-                            if (sampleStart < 0 || sampleEnd > fileLen)
+                            // Nhánh chính: duyệt XUÔI toàn bộ các khối liên tục từ offset 0 để phát hiện lỗi 1 byte ở đầu, giữa và cuối tệp
+                            long expectedStart = 0;
+                            foreach (var cp in validAsc)
                             {
-                                hadMismatch = true;
-                                continue;
-                            }
+                                long blockStart = cp.Downloaded - cp.SampleLength;
+                                if (blockStart != expectedStart)
+                                    break; // Khe hở phủ checkpoint
 
-                            var buf = new byte[cp.SampleLength];
-                            fs.Seek(sampleStart, SeekOrigin.Begin);
-                            int totalRead = 0;
-                            while (totalRead < cp.SampleLength)
-                            {
-                                int n = fs.Read(buf, totalRead, cp.SampleLength - totalRead);
-                                if (n <= 0) break;
-                                totalRead += n;
-                            }
+                                long absStart = seg.Start + blockStart;
+                                long absEnd = seg.Start + cp.Downloaded;
+                                if (absStart < 0 || absEnd > fileLen)
+                                {
+                                    hadMismatch = true;
+                                    break;
+                                }
 
-                            if (totalRead != cp.SampleLength)
-                            {
-                                hadMismatch = true;
-                                continue;
-                            }
+                                string actualHash = ComputeRangeSha256(fs, absStart, cp.SampleLength, readBuf);
+                                if (actualHash == null || !string.Equals(actualHash, cp.Sha256, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    hadMismatch = true;
+                                    break; // Dừng ngay tại khối hỏng đầu tiên -> giữ toàn bộ khối hợp lệ trước đó
+                                }
 
-                            string actualHash;
-                            using (var sha = SHA256.Create())
-                            {
-                                actualHash = BitConverter.ToString(sha.ComputeHash(buf)).Replace("-", "").ToLowerInvariant();
-                            }
-
-                            if (string.Equals(actualHash, cp.Sha256, StringComparison.OrdinalIgnoreCase))
-                            {
                                 verified = cp.Downloaded;
-                                break;
+                                expectedStart = cp.Downloaded;
                             }
-                            hadMismatch = true;
+                        }
+                        else
+                        {
+                            // Nhánh tương thích ngược: tệp .dlmeta cũ chỉ lưu mẫu 64 KiB đuôi
+                            var candidates = validAsc.OrderByDescending(cp => cp.Downloaded).ToList();
+                            foreach (var cp in candidates)
+                            {
+                                long sampleEnd = seg.Start + cp.Downloaded;
+                                long sampleStart = sampleEnd - cp.SampleLength;
+                                if (sampleStart < 0 || sampleEnd > fileLen)
+                                {
+                                    hadMismatch = true;
+                                    continue;
+                                }
+
+                                string actualHash = ComputeRangeSha256(fs, sampleStart, cp.SampleLength, readBuf);
+                                if (actualHash == null)
+                                {
+                                    hadMismatch = true;
+                                    continue;
+                                }
+
+                                if (string.Equals(actualHash, cp.Sha256, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    verified = cp.Downloaded;
+                                    break;
+                                }
+                                hadMismatch = true;
+                            }
                         }
                     }
                     else
@@ -421,6 +445,25 @@ namespace WindowsFormsApp.Download
             }
 
             return report;
+        }
+
+        private static string ComputeRangeSha256(FileStream fs, long startOffset, int length, byte[] buffer)
+        {
+            fs.Seek(startOffset, SeekOrigin.Begin);
+            int remaining = length;
+            using (var sha = SHA256.Create())
+            {
+                while (remaining > 0)
+                {
+                    int toRead = Math.Min(buffer.Length, remaining);
+                    int n = fs.Read(buffer, 0, toRead);
+                    if (n <= 0) return null;
+                    sha.TransformBlock(buffer, 0, n, null, 0);
+                    remaining -= n;
+                }
+                sha.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
+                return BitConverter.ToString(sha.Hash).Replace("-", "").ToLowerInvariant();
+            }
         }
 
         /// <summary>Ghi nguyên tử: gán timestamp + SHA-256 MetaHash, ghi ra file tạm kèm Flush(true)/WriteThrough rồi thay thế.</summary>
