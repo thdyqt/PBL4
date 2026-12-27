@@ -968,7 +968,7 @@ namespace WindowsFormsApp.Download
                         catch { }
 
                         segDtos = Segments.Select(s => new SegmentDto { Downloaded = s.Downloaded, Length = s.Length }).ToList();
-                        threadCount = Math.Max(RequestedThreads, Segments.Count);
+                        threadCount = Math.Max(1, Math.Min(RequestedThreads, Segments.Count));
                     }
                 }
             }
