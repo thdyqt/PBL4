@@ -171,6 +171,17 @@
     }
     window.getStateText = getStateText;
 
+    function formatThreadsAndSegments(thCount, segLen, isEn) {
+        const th = Math.max(1, parseInt(thCount, 10) || 1);
+        const seg = Math.max(0, parseInt(segLen, 10) || 0);
+        const threadWord = isEn ? (th > 1 ? "threads" : "thread") : "luồng";
+        if (seg > th) {
+            const segWord = isEn ? (seg > 1 ? "segments" : "segment") : "phân đoạn";
+            return `${th} ${threadWord} (${seg} ${segWord})`;
+        }
+        return `${th} ${threadWord}`;
+    }
+
     // ---------- Đồng bộ các nút Tạm dừng / Tiếp tục trên Header ----------
     function syncHeaderPauseButtons() {
         const items = Array.from(document.querySelectorAll("#download-list .download-item"));
@@ -230,14 +241,16 @@
                     const elapsedSec = item.dataset.elapsedTime;
                     const avgSpeed = item.dataset.avgSpeed;
                     const completedAt = item.dataset.completedAt;
-                    const thCount = item.querySelectorAll(".segment-bar").length || 1;
-                    const threadWord = thCount > 1 ? fmt("item.threads_count", thCount) : t("item.threads_singular", "1 luồng");
+                    const barCount = item.querySelectorAll(".segment-bar").length || 0;
+                    const thCount = parseInt(item.dataset.threads, 10) || barCount || 1;
+                    const segCount = parseInt(item.dataset.segments, 10) || barCount;
+                    const threadLabel = formatThreadsAndSegments(thCount, segCount, isEn);
                     const completedWord = t("item.completed", "Hoàn thành");
                     const durationWord = t("item.duration_label", "Thời gian:").replace(":", "");
                     const avgWord = t("item.avg_speed_label", "Tốc độ TB:").replace(":", "");
-                    let text = `${completedWord} • ${threadWord}`;
+                    let text = `${completedWord} — ${threadLabel}`;
                     if (elapsedSec) {
-                        text += ` (${durationWord}: ${elapsedSec}s${avgSpeed ? ` • ${avgWord}: ${avgSpeed}` : ""})`;
+                        text += ` (${durationWord}: ${elapsedSec}s${avgSpeed ? ` — ${avgWord}: ${avgSpeed}` : ""})`;
                     }
                     if (completedAt) {
                         text += ` • ${completedAt}`;
@@ -342,8 +355,13 @@
 
             // Segment bar titles
             const bars = item.querySelectorAll(".segment-bar");
+            const thForTitle = parseInt(item.dataset.threads, 10) || bars.length || 1;
+            const segForTitle = parseInt(item.dataset.segments, 10) || bars.length;
+            const isDynamicSeg = segForTitle > thForTitle;
             bars.forEach((bar, i) => {
-                const segTitlePrefix = isEn ? "Thread" : "Luồng";
+                const segTitlePrefix = isDynamicSeg
+                    ? (isEn ? "Segment" : "Phân đoạn")
+                    : (isEn ? "Thread" : "Luồng");
                 const match = bar.title.match(/(\d+)%/);
                 const pct = match ? match[1] : "100";
                 bar.title = `${segTitlePrefix} ${i + 1}: ${pct}%`;
@@ -668,9 +686,14 @@
             barContainer.setAttribute("aria-valuemax", "100");
         }
 
-        // Thanh tiến độ từng luồng + tooltip realtime
+        // Thanh tiến độ từng luồng / phân đoạn + tooltip realtime
         const bars = item.querySelectorAll(".segment-bar");
         const fills = item.querySelectorAll(".segment-fill");
+        const segLen = (d.segments || []).length;
+        const thCount = d.threads || (segLen > 0 ? segLen : 1);
+        const isDynamicSeg = segLen > thCount;
+        item.dataset.threads = String(thCount);
+        item.dataset.segments = String(segLen);
         (d.segments || []).forEach((seg, i) => {
             const isDone = d.state === "completed";
             const pct = isDone ? 100 : (seg.length > 0 ? Math.floor((seg.downloaded / seg.length) * 100) : 0);
@@ -679,15 +702,15 @@
                 const doneBytes = isDone && seg.length > 0 ? seg.length : seg.downloaded;
                 const doneStr = fmtBytes(doneBytes);
                 const totalStr = seg.length > 0 ? fmtBytes(seg.length) : "--";
-                const segTitlePrefix = isEn ? "Thread" : "Luồng";
+                const segTitlePrefix = isDynamicSeg
+                    ? (isEn ? "Segment" : "Phân đoạn")
+                    : (isEn ? "Thread" : "Luồng");
                 bars[i].title = `${segTitlePrefix} ${i + 1}: ${pct}% (${doneStr} / ${totalStr})`;
             }
         });
 
         let text = getStateText(d.state);
-        const segLen = (d.segments || []).length;
-        const thCount = d.threads || (segLen > 0 ? segLen : 1);
-        const threadWord = isEn ? (thCount > 1 ? "threads" : "thread") : "luồng";
+        const threadLabel = formatThreadsAndSegments(thCount, segLen, isEn);
         if (d.state === "downloading") {
             const splitNotice = (segLen > 0 && item.dataset.initialSegments && segLen > parseInt(item.dataset.initialSegments, 10))
                 ? (isEn ? " [Dynamic Split]" : " [Chia nhỏ động]")
@@ -696,10 +719,10 @@
                 item.dataset.initialSegments = segLen;
             }
             text += d.supportsRanges
-                ? ` — ${thCount} ${threadWord}${splitNotice}`
+                ? ` — ${threadLabel}${splitNotice}`
                 : (isEn ? " — 1 thread (server doesn't support Range)" : " — 1 luồng (server không hỗ trợ Range)");
         } else if (d.state === "queued") {
-            text += ` — ${thCount} ${threadWord}`;
+            text += ` — ${threadLabel}`;
         } else if (d.state === "completed") {
             const fills = item.querySelectorAll(".segment-fill");
             fills.forEach(f => f.style.setProperty("--seg-color", COMPLETED_SEG_COLOR));
@@ -715,7 +738,7 @@
             const completedWord = isEn ? "Completed" : "Hoàn thành";
             const durationWord = isEn ? "Duration" : "Thời gian";
             const avgWord = isEn ? "Avg Speed" : "Tốc độ TB";
-            text = `${completedWord} — ${thCount} ${threadWord}` +
+            text = `${completedWord} — ${threadLabel}` +
                    (elapsedSec ? ` (${durationWord}: ${elapsedSec}s${avgSpeed ? ` — ${avgWord}: ${avgSpeed}` : ""})` : "") +
                    (completedAt ? ` • ${completedAt}` : "");
         }
@@ -1507,6 +1530,17 @@
         const titleDelete = t("item.delete", isEn ? "Delete" : "Xóa");
 
         const threadCount = rec.threads || 1;
+        let segCount = threadCount;
+        if (rec.segmentsJson) {
+            try {
+                const parsedSegs = JSON.parse(rec.segmentsJson);
+                if (Array.isArray(parsedSegs) && parsedSegs.length > 0) {
+                    segCount = parsedSegs.length;
+                }
+            } catch (e) { }
+        }
+        const barCount = Math.max(threadCount, segCount);
+        const isDynamicSeg = barCount > threadCount;
         const elapsedSec = rec.elapsedSeconds > 0 ? rec.elapsedSeconds.toFixed(1) : "";
         const avgSpeed = rec.avgSpeed || ((rec.totalBytes > 0 && parseFloat(elapsedSec) > 0)
             ? fmtB(rec.totalBytes / parseFloat(elapsedSec)) + "/s"
@@ -1515,11 +1549,11 @@
 
         let statusText = stateText;
         if (state === "completed") {
-            const threadWord = isEn ? (threadCount > 1 ? "threads" : "thread") : "luồng";
+            const threadLabel = formatThreadsAndSegments(threadCount, barCount, isEn);
             const completedWord = isEn ? "Completed" : "Hoàn thành";
             const durationWord = isEn ? "Duration" : "Thời gian";
             const avgWord = isEn ? "Avg Speed" : "Tốc độ TB";
-            statusText = `${completedWord} — ${threadCount} ${threadWord}`;
+            statusText = `${completedWord} — ${threadLabel}`;
             if (elapsedSec) {
                 statusText += ` (${durationWord}: ${elapsedSec}s${avgSpeed ? ` — ${avgWord}: ${avgSpeed}` : ""})`;
             }
@@ -1531,10 +1565,13 @@
         }
 
         let segmentBarsHtml = "";
-        if (state === "completed" && threadCount >= 1) {
+        if (state === "completed" && barCount >= 1) {
             segmentBarsHtml = `<div class="segment-bars">`;
-            for (let i = 0; i < threadCount; i++) {
-                const segTitle = isEn ? `Thread ${i + 1}: 100%` : `Luồng ${i + 1}: 100%`;
+            for (let i = 0; i < barCount; i++) {
+                const segTitlePrefix = isDynamicSeg
+                    ? (isEn ? "Segment" : "Phân đoạn")
+                    : (isEn ? "Thread" : "Luồng");
+                const segTitle = `${segTitlePrefix} ${i + 1}: 100%`;
                 segmentBarsHtml += `
                     <div class="segment-bar" title="${segTitle}">
                         <div class="segment-fill" style="width: 100%; --seg-color: ${COMPLETED_SEG_COLOR};"></div>
@@ -1588,6 +1625,8 @@
                  data-elapsed-time="${elapsedSec || 0}"
                  data-avg-speed="${avgSpeed}"
                  data-speed="0"
+                 data-threads="${threadCount}"
+                 data-segments="${barCount}"
                  data-completed-at="${completedAt}"
                  data-source-url="${safeSourceUrl}"
                  data-target-path="${safeTargetPath}">
