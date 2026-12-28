@@ -303,8 +303,8 @@ Get-ChildItem .\WindowsFormsApp\bin\Debug\downloads.db*
 ```
 
 #### E. Kịch bản trình bày trước giảng viên (Demo Script 1–2 phút)
-> *"Thưa thầy, đầu tiên em xin demo cơ chế khởi chạy, Single-Instance Mutex và tích hợp khay hệ thống. Em mở ứng dụng lần thứ nhất; khi bấm dấu X, ứng dụng không thoát hẳn mà thu nhỏ xuống System Tray để tiếp tục tải ngầm. Bây giờ em cố tình mở thêm file `.exe` lần thứ hai — thầy có thể thấy không có cửa sổ thứ hai nào được sinh ra, mà tiến trình cũ tự bật lên nhờ `Mutex` toàn cục trong `Program.cs` kết hợp gọi `/restore` nội bộ. Dưới nền, toàn bộ lịch sử tải được lưu bằng `Microsoft.Data.Sqlite` ở chế độ `WAL` tại `DatabaseHelper.cs`, còn giao diện dùng nhân Chromium WebView2 tách tiến trình nên rất nhẹ."*
-- **Mẹo chống lỗi khi demo:** Kiểm tra trước rằng không có bản `WindowsFormsApp.exe` cũ nào bị kẹt dưới khay hệ thống trước khi bắt đầu quay/demo. Khi muốn thoát hẳn để demo mở lại, nhớ **chuột phải Tray Icon → Thoát ứng dụng**.
+> *"Thưa thầy, đầu tiên em xin demo cơ chế khởi chạy, đảm bảo chỉ chạy một phiên bản duy nhất và tích hợp khay hệ thống. Em mở ứng dụng lần thứ nhất; khi em bấm dấu X ở góc cửa sổ, ứng dụng không tắt hẳn mà thu nhỏ xuống khay hệ thống để các lượt tải tiếp tục chạy ngầm. Bây giờ em cố tình mở thêm ứng dụng lần thứ hai — thầy có thể thấy không hề có cửa sổ mới nào được tạo ra, mà cửa sổ cũ tự bật lên trước mặt nhờ cơ chế khóa độc bản toàn hệ thống kết hợp gửi tín hiệu đánh thức qua cổng nội bộ. Bên dưới, toàn bộ lịch sử tải được lưu trong cơ sở dữ liệu SQLite cục bộ ở chế độ ghi nhật ký song song nên đọc lịch sử rất nhanh và không chặn lúc đang ghi tiến độ, còn giao diện chạy trong khung trình duyệt nhúng tách riêng tiến trình nên cửa sổ chính luôn mượt mà."*
+- **Mẹo chống lỗi khi demo:** Kiểm tra trước rằng không có bản ứng dụng cũ nào đang chạy ẩn dưới khay hệ thống. Khi muốn tắt hẳn để demo mở lại từ đầu, nhớ **chuột phải vào biểu tượng khay hệ thống rồi chọn Thoát ứng dụng**.
 
 #### F. Câu hỏi vấn đáp riêng cho chức năng này
 1. **Tại sao em dùng WebView2 thay vì WinForms thuần?**  
@@ -412,8 +412,8 @@ curl.exe -sSL -D - -o NUL -H "Range: bytes=0-0" "https://archive.org/download/te
 ```
 
 #### E. Kịch bản trình bày trước giảng viên (Demo Script 1–2 phút)
-> *"Thưa thầy, trước khi chia luồng, chương trình luôn gọi `RemoteProbe.InspectAsync()` để gửi `HEAD` thăm dò. Thực tế nhiều CDN chặn `HEAD` hoặc không gửi `Accept-Ranges`, nên em thiết kế fallback gửi `GET Range: bytes=0-0` và kiểm tra mã `206` kèm `Content-Range` và không nén `gzip`. Ở bước tải thật, `ValidateRangeResponse()` trong `DownloadJob.cs` luôn gửi kèm `If-Range` dùng Strong ETag và kiểm tra lại cả `ETag`, `Last-Modified`, `Content-Range.Length` trên từng phản hồi — kể cả máy chủ lờ đi `If-Range` mà đổi tệp giữa chừng thì `SourceChangedException` sẽ hủy và xóa sạch tệp dở để không ghép trộn 2 phiên bản."*
-- **Mẹo chống lỗi khi demo:** Nên mở sẵn 1 cửa sổ PowerShell với lệnh `curl.exe -sSL -D - -o NUL -H "Range: bytes=0-0"` để chứng minh trực quan header trả về song song với lúc app chạy.
+> *"Thưa thầy, trước khi quyết định chia luồng cho bất kỳ đường link nào, ứng dụng luôn hỏi thăm máy chủ để biết dung lượng tệp và xem máy chủ có cho tải từng phần hay không. Thực tế nhiều máy chủ chặn yêu cầu hỏi tiêu đề hoặc không báo rõ khả năng cắt mảnh, nên em có bước dự phòng xin thử đúng một byte đầu tiên; nếu máy chủ trả đúng một byte kèm tổng kích thước và không nén nội dung trên đường truyền thì mới bật tải đa luồng, còn không sẽ tự lùi về một luồng. Trong lúc tải thật, mỗi mảnh đều gửi kèm điều kiện giữ nguyên phiên bản mạnh và được kiểm tra lại cả mã phiên bản, thời điểm chỉnh sửa lẫn tổng dung lượng — nên kể cả khi máy chủ phớt lờ điều kiện và đổi tệp giữa chừng, ứng dụng vẫn phát hiện ngay rồi hủy sạch dữ liệu dở để không ghép trộn hai phiên bản khác nhau."*
+- **Mẹo chống lỗi khi demo:** Nên mở sẵn một cửa sổ dòng lệnh để thử xin đúng một byte đầu tiên từ đường link mẫu, cho giảng viên nhìn trực tiếp thông tin máy chủ trả về song song lúc ứng dụng đang chạy.
 
 #### F. Câu hỏi vấn đáp riêng cho chức năng này
 1. **Tại sao phải gửi `Accept-Encoding: identity` và chặn `gzip`/`br` khi tải đa luồng?**  
@@ -520,8 +520,8 @@ Get-Content "$env:LOCALAPPDATA\DUTDownloadAccelerator\logs\download_metrics.csv"
 ```
 
 #### E. Kịch bản trình bày trước giảng viên (Demo Script 1–2 phút)
-> *"Thưa thầy, đây là lõi tải đa luồng và Work Stealing. Khi em bật chia nhỏ động trong Cài đặt và tải tệp 134 MB bằng 4 luồng, thầy nhìn các thanh xanh bên dưới: mỗi thanh là một dải byte riêng. Khi có một luồng xong sớm, thay vì ngồi chờ nó sẽ tự cắt đôi phần còn lại dài nhất của luồng chậm và hiện chữ `[Chia nhỏ động]`. Để chống hai luồng ghi đè nhau, em đặt biến `_inFlight` trong `BeginWrite()` trước khi ghi đĩa, nên `TrySplit()` luôn tính từ `safeNext = Start + _downloaded + _inFlight`, đồng thời sau `net.ReadAsync()` luôn kẹp lại `maxAllowed` và đóng sớm kết nối HTTP 206 cũ."*
-- **Mẹo chống lỗi khi demo:** Mặc định `DynamicThreadAllocation` là **`false`** — nhớ vào Cài đặt bật lên trước khi demo Work Stealing, nếu không sẽ chỉ thấy cố định 4 thanh segment!
+> *"Thưa thầy, đây là phần lõi tải đa luồng và chia nhỏ động. Khi em bật chế độ tự động chia nhỏ trong Cài đặt rồi tải tệp video 134 MB với 4 luồng, thầy nhìn các thanh xanh bên dưới — mỗi thanh đại diện cho một phân đoạn byte riêng. Khi một luồng hoàn thành phần việc sớm, thay vì ngồi chờ nó sẽ xin cắt đôi phần chưa tải dài nhất của luồng chậm hơn để phụ tải, và giao diện sẽ báo thêm nhãn chia nhỏ động; đến khi hoàn tất sẽ ghi rõ cả số luồng làm việc lẫn tổng số phân đoạn. Để hai luồng tuyệt đối không ghi đè hay bỏ sót byte, em có ba lớp bảo vệ: đánh dấu giữ chỗ phần đang ghi dở để không ai cắt phạm vào, kiểm tra lại ranh giới ngay sau khi nhận dữ liệu từ mạng, và đóng sớm kết nối cũ ngay khi đã chạm điểm kết thúc mới."*
+- **Mẹo chống lỗi khi demo:** Mặc định chế độ tự động chia nhỏ đang tắt — nhớ vào Cài đặt bật lên trước khi demo phần này, nếu không thầy sẽ chỉ thấy cố định 4 thanh tiến độ.
 
 #### F. Câu hỏi vấn đáp riêng cho chức năng này
 1. **Nếu Worker A đang giữ response HTTP 206 đến byte 999, đã tải đến 400 và đang ghi dở tới 480, mà Worker B cắt đoạn ở 700 thì có ghi đè không?**  
@@ -640,8 +640,8 @@ compact /c Z:\
 ```
 
 #### E. Kịch bản trình bày trước giảng viên (Demo Script 1–2 phút)
-> *"Thưa thầy, thay vì tải 4 tệp tạm rồi ghép lại — tốn gấp đôi dung lượng trống và thêm một lượt đọc–ghi logic — em áp dụng **ghi tệp trực tiếp theo vị trí byte (`Direct Segmented File Writing`)**. Khi bắt đầu tải tệp 134 MB, `EnsureTargetFile()` gọi `SetLength()` đặt kích thước logic, sau đó mỗi worker mở `FileStream` với `FileShare.ReadWrite`, `bufferSize = 1` và `Seek()` đến đúng offset của mình. Em xin lưu ý rõ: đây không phải Zero-Copy vì dữ liệu vẫn đi qua 4 tầng bộ đệm gồm socket, mảng `80 KB` ở user space, OS Page Cache rồi mới xuống ổ đĩa. Trước khi tải app còn gọi `CheckDiskSpace()` đề xuất đổi ổ nếu thiếu chỗ, và nếu đang tải gặp `ERROR_DISK_FULL` (mã Win32 112/39) thì dừng ngay không retry vô ích."*
-- **Mẹo chống lỗi khi demo:** Nhớ tắt ổ ảo thử nghiệm `Z:` hoặc đổi thư mục lưu về `Downloads` sau khi test hết đĩa, kẻo demo chức năng sau lại quên!
+> *"Thưa thầy, thay vì tải nhiều tệp tạm rồi cuối cùng mới đọc lại để ghép — vừa tốn gấp đôi dung lượng trống vừa tốn thêm một lượt đọc ghi — em chọn cách ghi tệp trực tiếp theo vị trí byte. Khi bắt đầu tải tệp 134 MB, ứng dụng đặt trước kích thước logic của tệp đích, rồi từng luồng mở quyền ghi chia sẻ, tắt bộ đệm ẩn và nhảy thẳng tới đúng vị trí byte của mình để ghi. Em xin nói rõ đây không phải truyền không sao chép, vì dữ liệu vẫn đi qua bốn tầng bộ đệm gồm bộ đệm mạng của hệ điều hành, bộ đệm 80 KB của ứng dụng, bộ nhớ đệm trang của Windows rồi mới xuống ổ đĩa; lợi ích chắc chắn là giảm một nửa lượng đọc ghi logic ở tầng ứng dụng. Trước khi tải ứng dụng cũng kiểm tra dung lượng trống để đề xuất đổi sang ổ rộng hơn nếu thiếu chỗ, và nếu đang tải mà hết đĩa thật thì dừng ngay để báo lỗi chứ không thử lại vô ích."*
+- **Mẹo chống lỗi khi demo:** Sau khi thử xong kịch bản hết dung lượng bằng ổ ảo thử nghiệm, nhớ đổi thư mục lưu quay về ổ đĩa rộng (như thư mục Tải về) để không làm lỗi các bước demo kế tiếp.
 
 #### F. Câu hỏi vấn đáp riêng cho chức năng này
 1. **Ghi đĩa kiểu này có phải là Zero-Copy không?**  
@@ -754,8 +754,8 @@ certutil -hashfile "C:\duong\dan\file.mp4" SHA256
 ```
 
 #### E. Kịch bản trình bày trước giảng viên (Demo Script 1–2 phút)
-> *"Thưa thầy, để chống mất hoặc hỏng dữ liệu khi tắt app đột ngột hoặc mất điện, em kết hợp 2 lớp bảo vệ. Thứ nhất, tệp `.dlmeta` lưu bằng `FileOptions.WriteThrough` + `Flush(true)` ra `.tmp` kèm mã `MetaHash` rồi mới `File.Replace()`, và được đối chiếu với SQLite qua `ReconcileWithSqlite()`. Thứ hai, cứ mỗi **2 MiB**, `FlushAndCheckpoint()` ép `Flush(true)` rồi băm **SHA-256 trọn khối 2 MiB** — chứ không chỉ băm 64 KiB đuôi. Khi Resume, `VerifyAndRewindForResume()` duyệt xuôi từ byte 0: dù có sửa 1 byte ở đầu, giữa hay cuối tệp cũng đều phát hiện được, đồng thời giữ lại nguyên vẹn mọi khối hợp lệ phía trước. Em xin thử `taskkill /F` ngay lúc đang tải 30% rồi mở lại Resume tiếp cho thầy xem."*
-- **Mẹo chống lỗi khi demo:** Chọn tệp 134 MB để có đủ thời gian `taskkill /F` ở khoảng 20–40%; tránh bấm `Pause` trước khi `taskkill` vì lúc đó `CleanShutdown` sẽ là `true`.
+> *"Thưa thầy, để dữ liệu không bị mất hoặc hỏng ngầm khi ứng dụng bị tắt đột ngột hay mất điện, em kết hợp hai lớp bảo vệ. Thứ nhất, tệp theo dõi tiến độ bên cạnh tệp tải được ghi hoàn chỉnh ra tệp tạm kèm dấu vân tay toàn vẹn, ép ghi xuyên xuống đĩa rồi mới tráo đổi nguyên tử thay thế tệp cũ, và luôn có bản sao đối chiếu trong cơ sở dữ liệu lịch sử. Thứ hai, cứ mỗi 2 MiB dữ liệu, ứng dụng ép ghi xuống đĩa rồi đọc lại trọn khối 2 MiB đó để tính mã kiểm tra — chứ không chỉ kiểm tra phần đuôi nhỏ. Khi tải tiếp, ứng dụng duyệt xuôi từ byte đầu tiên: dù có bị hỏng đúng 1 byte ở đầu, giữa hay cuối tệp cũng đều phát hiện được, đồng thời giữ nguyên toàn bộ các khối lành lặn phía trước và chỉ tải bù từ khối lỗi. Bây giờ em xin tắt cưỡng bức ứng dụng ngay lúc đang tải 30% rồi mở lại tải tiếp để thầy kiểm chứng."*
+- **Mẹo chống lỗi khi demo:** Nên chọn tệp lớn 134 MB để có dư thời gian tắt cưỡng bức ở mức 20 đến 40%; nhớ đừng bấm Tạm dừng trước khi tắt cưỡng bức vì lúc đó ứng dụng sẽ đánh dấu là tắt sạch sẽ thay vì sự cố đột ngột.
 
 #### F. Câu hỏi vấn đáp riêng cho chức năng này
 1. **Tại sao phải nâng cấp checkpoint từ 64 KiB đuôi lên trọn khối 2 MiB?**  
@@ -841,8 +841,8 @@ if (delayMs > 0)
   - *Bằng chứng:* Tác vụ #5 lập tức chen ngang tải ngay; khi hạ giới hạn về `1`, các tác vụ đang tải **không bị ngắt ngang**, chỉ chặn các tác vụ mới trong hàng đợi.
 
 #### E. Kịch bản trình bày trước giảng viên (Demo Script 1–2 phút)
-> *"Thưa thầy, để tránh quá tải socket khi người dùng thêm hàng chục link, `DownloadManager` đặt một `_pendingQueue` trước cả bước `RemoteProbe`. Với giới hạn mặc định 2 tác vụ đồng thời, tác vụ thứ 3 trở đi chỉ xếp hàng chờ theo đúng thứ tự FIFO mà chưa mở kết nối mạng; nếu cần ưu tiên, người dùng bấm nút tia chớp `ForceStart`. Về giới hạn băng thông, tất cả luồng của mọi tác vụ đều dùng chung duy nhất một đối tượng `SpeedLimiter` chạy theo thuật toán Virtual Clock dùng `Stopwatch.GetTimestamp()`. Thầy có thể thấy khi em giới hạn 2 MB/s và tải 2 tệp song song, tổng đường biểu đồ Chart.js vẫn bám sát đúng ngưỡng 2 MB/s."*
-- **Mẹo chống lỗi khi demo:** Nhớ đặt lại giới hạn tốc độ về **`0` (Không giới hạn)** ngay sau khi demo xong chức năng 6, kẻo sang demo chức năng khác tải chậm bất ngờ!
+> *"Thưa thầy, khi người dùng thêm hàng chục liên kết cùng lúc, ứng dụng không mở ngay toàn bộ kết nối mạng mà giữ những liên kết vượt trần trong một hàng đợi theo đúng thứ tự vào trước ra trước, chưa hề gửi yêu cầu thăm dò cho tới khi có chỗ trống. Nếu có tệp đang cần gấp, người dùng bấm biểu tượng tia chớp để ưu tiên tải ngay. Còn về giới hạn tốc độ, tất cả luồng của mọi tác vụ đều dùng chung một chiếc đồng hồ điều tiết duy nhất cho cả ứng dụng. Thầy nhìn trên biểu đồ tốc độ: khi em đặt trần 2 MB mỗi giây và tải song song 2 tệp, tổng tốc độ của cả hai vẫn bám sát đúng ngưỡng 2 MB mỗi giây chứ không bị nhân đôi lên."*
+- **Mẹo chống lỗi khi demo:** Ngay sau khi demo xong chức năng này, nhớ chỉnh giới hạn tốc độ quay về chế độ **Không giới hạn** để các phần demo sau tải nhanh trở lại.
 
 #### F. Câu hỏi vấn đáp riêng cho chức năng này
 1. **Tại sao `SpeedLimiter` lại gọi `await Task.Delay(delayMs, ct)` ở ngoài khối `lock (_lock)`?**  
@@ -949,8 +949,8 @@ if (isHttpsToHttpDowngrade && string.Equals(key, "Referer", StringComparison.Ord
   - *Bằng chứng:* Giao diện tự cảnh báo không hỗ trợ SOCKS5 và tự chuyển về HTTP; nếu gọi `ValidateProxySettings()` ở backend cũng trả `false` kèm thông báo hướng dẫn tiếng Việt.
 
 #### E. Kịch bản trình bày trước giảng viên (Demo Script 1–2 phút)
-> *"Thưa thầy, ứng dụng hỗ trợ Proxy hệ thống Windows và HTTP Proxy (bao gồm xác thực Basic Auth `407` và đường hầm TLS `CONNECT` cho HTTPS). Về mặt phạm vi, trên .NET Framework 4.8 lớp `WebProxy` không hỗ trợ lược đồ `socks5://`, nên nhóm em chủ động gỡ SOCKS5 khỏi giao diện và chặn tường minh ở `DownloadManager.ValidateProxySettings()`. Điểm quan trọng về bảo mật là em tắt `AllowAutoRedirect` và `UseCookies` dùng chung, thay bằng `SafeRedirectHandler` tự xử lý redirect: nếu bị chuyển hướng sang origin khác thì cắt sạch `Cookie`, `Authorization`, `Proxy-Authorization`, và nếu hạ cấp `HTTPS → HTTP` thì cắt thêm `Referer`."*
-- **Mẹo chống lỗi khi demo:** Nhớ tắt Manual Proxy (đưa về `direct` hoặc `system`) sau khi demo xong cổng `59472`, tránh ảnh hưởng các phần demo sau!
+> *"Thưa thầy, ứng dụng hỗ trợ Proxy hệ thống Windows và HTTP Proxy, bao gồm cả xác thực tài khoản và mở đường hầm bảo mật cho kết nối HTTPS. Về phạm vi kỹ thuật, do nền tảng .NET Framework 4.8 không hỗ trợ sẵn giao thức SOCKS5, nhóm em đã chủ động gỡ tùy chọn SOCKS5 khỏi giao diện và chặn thông báo rõ ràng nếu gặp cấu hình cũ. Về mặt bảo mật, em tắt kho Cookie dùng chung và tắt tự động chuyển hướng mặc định để tự kiểm soát từng bước: hễ máy chủ chuyển hướng sang nguồn khác thì tự cắt bỏ toàn bộ Cookie và thông tin đăng nhập, còn nếu hạ từ kết nối mã hóa xuống không mã hóa thì cắt thêm thông tin trang giới thiệu."*
+- **Mẹo chống lỗi khi demo:** Sau khi thử nghiệm Proxy thủ công với cổng đóng, nhớ chuyển lại chế độ **Kết nối trực tiếp** hoặc **Proxy hệ thống** để không làm gián đoạn các bước demo kế tiếp.
 
 #### F. Câu hỏi vấn đáp riêng cho chức năng này
 1. **Tại sao phải tắt `AllowAutoRedirect` và `UseCookies` trong `HttpClientHandler`?**  
@@ -1039,7 +1039,8 @@ private static bool IsRestUnsupported(WebException wex)
   - *Bằng chứng:* `FtpJob` không kẹt retry 5 lần; lập tức đặt `RestFallbackTriggered = true`, xóa `.dlmeta`, tải lại từ `offset = 0` và hoàn thành đúng SHA-256.
 
 #### E. Kịch bản trình bày trước giảng viên (Demo Script 1–2 phút)
-> *"Thưa thầy, với giao thức FTP, `DownloadManager` rẽ sang `FtpProbe` và `FtpJob` dùng `FtpWebRequest` ở chế độ Passive Mode để xuyên qua NAT. Em xin nói rõ phạm vi: FTP trong đồ án chạy **đơn luồng** (chưa chia nhiều kết nối và chưa gắn Proxy vào `FtpWebRequest`), vẫn dùng chung `SpeedLimiter` toàn cục và hỗ trợ Resume qua lệnh `REST`. Nếu gặp máy chủ FTP cũ trả mã `502`, `504` hoặc `550` không hiểu lệnh `REST`, nhánh `IsRestUnsupported()` sẽ tự động xóa metadata cũ và fallback tải lại từ byte 0."*
+> *"Thưa thầy, với liên kết giao thức FTP, ứng dụng chuyển sang nhánh tải thụ động để dễ dàng đi xuyên tường lửa gia đình. Em xin nói rõ phạm vi: FTP trong đồ án hiện chạy đơn luồng, chưa chia nhiều kết nối song song và chưa áp cấu hình Proxy, nhưng vẫn tuân thủ bộ giới hạn tốc độ chung và hỗ trợ tạm dừng rồi tiếp tục tải từ đúng vị trí dở dang. Trường hợp gặp máy chủ FTP cũ không hiểu lệnh nối tiếp và trả mã từ chối 502, 504 hoặc 550, ứng dụng không bị kẹt thử lại mà tự xóa tiến độ cũ và tải lại trọn vẹn từ đầu."*
+- **Mẹo chống lỗi khi demo:** Nếu phòng bảo vệ chặn cổng FTP ra Internet, hãy dựng sẵn một máy chủ FTP thử nghiệm ngay trên máy cá nhân để chủ động demo cả tải thường lẫn nối tiếp.
 
 #### F. Câu hỏi vấn đáp riêng cho chức năng này
 1. **Tại sao phải sửa từ `.ContinueWith(t => t.Result)` sang `await Task.Factory.FromAsync(...)` trong `FtpJob.cs`?**  
@@ -1164,7 +1165,8 @@ try { Invoke-WebRequest -Method POST -Uri "http://127.0.0.1:8989/capture" -Heade
 ```
 
 #### E. Kịch bản trình bày trước giảng viên (Demo Script 1–2 phút)
-> *"Thưa thầy, đây là tiện ích Chrome/Edge Manifest V3. Em mở `manifest.json` để thầy xem: tiện ích tuân thủ đặc quyền tối thiểu, chỉ xin đúng 4 quyền `downloads`, `storage`, `contextMenus`, `notifications` — hoàn toàn không xin quyền `cookies` và không dùng `<all_urls>`. Khi em bấm tải file trên trình duyệt, `background.js` bắt sự kiện `onDeterminingFilename`, ping cổng `127.0.0.1:8989`; nếu app đang mở thì hủy lượt tải Chrome, gửi JSON kèm `X-DUT-Token` và `Form1` tự phóng to toàn màn hình (`SW_MAXIMIZE`). Nếu app đang tắt, Extension tự nhường lại cho trình duyệt tải bình thường. Em xin chạy nhanh 2 lệnh PowerShell để chứng minh request không token bị chặn `401` và Origin giả `localhost.evil.com` bị chặn `403`."*
+> *"Thưa thầy, đây là tiện ích mở rộng trên trình duyệt Chrome và Edge theo chuẩn bảo mật mới nhất. Tiện ích tuân thủ nguyên tắc đặc quyền tối thiểu: chỉ xin đúng bốn quyền cần thiết là quản lý tải về, lưu tùy chọn, thực đơn chuột phải và hiện thông báo — hoàn toàn không xin quyền đọc Cookie và không đòi truy cập mọi trang web. Khi em bấm tải một tệp trên trình duyệt, sau khi trình duyệt xác định xong đường dẫn cuối cùng, tiện ích hỏi thăm cổng nội bộ trên máy; nếu ứng dụng đang mở thì hủy lượt tải của trình duyệt, chuyển thông tin kèm mã xác thực bí mật sang và cửa sổ ứng dụng tự phóng to toàn màn hình. Còn nếu ứng dụng đang tắt, tiện ích tự nhường lại để trình duyệt tải bình thường. Em cũng có thể gửi thử vài yêu cầu giả mạo từ dòng lệnh để chứng minh hệ thống từ chối ngay khi thiếu mã xác thực hoặc giả mạo nguồn gửi."*
+- **Mẹo chống lỗi khi demo:** Trước khi bấm tải thử trên trình duyệt, hãy mở cửa sổ popup của tiện ích để xác nhận dòng trạng thái màu xanh báo đã kết nối với ứng dụng.
 
 #### F. Câu hỏi vấn đáp riêng cho chức năng này
 1. **Tại sao kiểm tra CORS (`Origin`) là chưa đủ để bảo vệ cổng `127.0.0.1:8989`?**  
@@ -1249,7 +1251,8 @@ if (results.Count > maxCount) break;
   - *Bằng chứng:* Không treo bộ nhớ, không tạo quá giới hạn `500` URL/mẫu.
 
 #### E. Kịch bản trình bày trước giảng viên (Demo Script 1–2 phút)
-> *"Thưa thầy, đây là chức năng tải hàng loạt theo quy luật `UrlPatternExpander`. Em hỗ trợ cả 3 cú pháp: dải số có đệm 0 kèm bước nhảy (`[01-20:2]`), dải chữ cái (`[a-z]`), danh sách phẩy (`[en,vi]`) và lồng nhiều mẫu tạo tích Descartes, đồng thời nạp được tệp `.txt`/`.csv`. Nhờ có `_pendingQueue` ở `DownloadManager`, dù sinh ra 50 hay 100 tác vụ thì ứng dụng cũng chỉ mở tối đa `MaxConcurrentDownloads` kết nối cùng lúc nên không bị nghẽn mạng. Em đặt trần an toàn `500` URL/mẫu và có lọc tránh nhầm ký tự `[::1]` của IPv6."*
+> *"Thưa thầy, đây là chức năng tải hàng loạt theo mẫu quy luật giúp người dùng không phải dán thủ công từng đường link. Ứng dụng hỗ trợ cả ba dạng: dải số có đệm số 0 kèm bước nhảy, dải chữ cái, danh sách phân tách bằng dấu phẩy và cho phép lồng nhiều mẫu để tự nhân tổ hợp, đồng thời đọc trực tiếp được tệp văn bản hoặc bảng dữ liệu. Nhờ kết hợp với hàng đợi trước khi mở kết nối, dù có sinh ra hàng chục hay hàng trăm tác vụ thì ứng dụng vẫn chỉ mở tối đa đúng số lượt tải đồng thời đã cấu hình. Em cũng đặt trần an toàn 500 liên kết mỗi mẫu và tránh hiểu nhầm định dạng địa chỉ mạng thế hệ mới."*
+- **Mẹo chống lỗi khi demo:** Chuẩn bị sẵn một tệp văn bản mẫu vài dòng có cả dòng chú thích và một dòng quy luật ngắn để thao tác nạp tệp trôi chảy trong vài giây.
 
 #### F. Câu hỏi vấn đáp riêng cho chức năng này
 1. **Làm sao tránh nhập URL chứa địa chỉ IPv6 `[::1]` bị hiểu nhầm là mẫu tải hàng loạt?**  
@@ -1341,7 +1344,8 @@ shutdown /a
 ```
 
 #### E. Kịch bản trình bày trước giảng viên (Demo Script 1–2 phút)
-> *"Thưa thầy, phần quản lý nguồn điện và lập lịch gồm hai cơ chế Win32 và điều phối chính. Khi còn tác vụ đang tải, `PowerManagementHelper.PreventSleep()` gọi `SetThreadExecutionState` với cờ `ES_CONTINUOUS | ES_SYSTEM_REQUIRED` để Windows không tự Sleep — thầy có thể xác nhận ngay bằng lệnh `powercfg /requests`. Với bộ lập lịch `DownloadScheduler`, em lưu bền vững `LastTriggeredKey` xuống `settings.json` ngay khi kích hoạt nên dù khởi động lại app trong cùng phút cũng không bị chạy trùng, đồng thời hỗ trợ rõ 2 chính sách quá hạn là `skip` (mặc định) và `catchup`. Em xin lưu ý phạm vi: bộ lập lịch chỉ chạy khi ứng dụng đang mở, chưa dùng `SetWaitableTimer` / Task Scheduler để tự đánh thức máy từ chế độ Sleep."*
+> *"Thưa thầy, phần lập lịch và quản lý nguồn điện giải quyết nhu cầu treo máy tải ban đêm. Trong suốt lúc vẫn còn tác vụ đang tải, ứng dụng báo với Windows giữ máy tỉnh táo để không tự rơi vào chế độ ngủ giữa chừng, rồi trả về bình thường khi tải xong toàn bộ. Với bộ lập lịch, ngay khi đến giờ hẹn kích hoạt, ứng dụng ghi bền vững dấu vết ngày giờ xuống cài đặt nên dù có tắt mở lại ứng dụng ngay trong đúng phút đó cũng không bao giờ bị chạy trùng, đồng thời hỗ trợ rõ hai chính sách khi mở máy trễ giờ là bỏ qua (mặc định) hoặc chạy bù một lần trong ngày. Em xin lưu ý phạm vi: bộ lập lịch chỉ hoạt động khi ứng dụng đang mở, chưa hỗ trợ tự đánh thức máy tính từ chế độ ngủ."*
+- **Mẹo chống lỗi khi demo:** Nếu demo hộp thoại đếm ngược tắt máy 60 giây, hãy thao tác bấm **Hủy tắt máy** ngay sau vài giây cho thầy xem — đừng để chạy sát về 0 giây!
 
 #### F. Câu hỏi vấn đáp riêng cho chức năng này
 1. **Nếu máy tính đang Sleep vào đúng giờ hẹn thì ứng dụng có tự bật máy lên tải không?**  
@@ -1435,7 +1439,8 @@ echo "ExitCode = $LASTEXITCODE"
 ```
 
 #### E. Kịch bản trình bày trước giảng viên (Demo Script 1–2 phút)
-> *"Thưa thầy, ngay khi tải xong `ChromeSetup.exe`, ứng dụng tự băm SHA-256 bằng luồng buffer 1 MB để không tốn RAM, phát tiếng chuông `SystemSounds.Asterisk` và gọi `MpCmdRun.exe` với cờ `-DisableRemediation` để quét virus. Em đặc biệt lưu ý hai bẫy thực tế của Windows Defender trong hàm `InterpretScanOutput()`: tệp bị khóa vẫn trả `ExitCode = 0` kèm `was skipped.`, còn lỗi lệnh hệ thống vẫn trả `ExitCode = 2` kèm `CmdTool: Failed`, nên em phân tích kết hợp cả `ExitCode` lẫn `stdout` và chỉ ghi `'Không phát hiện mối đe dọa trong lần quét hiện tại'` chứ không khẳng định an toàn tuyệt đối. Ở tab Giám sát tốc độ, em đọc trực tiếp `TotalProcessorTime`, `WorkingSet64` và Win32 `GlobalMemoryStatusEx` mỗi `500 ms` đẩy lên Chart.js."*
+> *"Thưa thầy, ngay khi tải xong một tệp, ứng dụng tự động tính mã kiểm tra SHA-256 theo từng khối 1 MB để không tốn bộ nhớ, phát một tiếng chuông nhẹ của Windows, hiện thông báo góc màn hình và gọi công cụ dòng lệnh của Windows Defender ở chế độ chỉ quét không tự ý xóa tệp. Em đặc biệt xử lý hai tình huống dễ gây hiểu nhầm của công cụ quét: khi tệp bị khóa hoặc khi gặp lỗi hệ thống, mã thoát vẫn có thể trông giống như quét sạch hoặc phát hiện mã độc, nên em đọc kết hợp cả mã thoát lẫn nội dung chữ trả về và luôn hiển thị thận trọng là Không phát hiện mối đe dọa trong lần quét hiện tại, tuyệt đối không khẳng định an toàn tuyệt đối. Ở mục giám sát tốc độ, ứng dụng đo trực tiếp tốc độ mạng, CPU và RAM của tiến trình mỗi nửa giây để vẽ biểu đồ thời gian thực, đồng thời hỗ trợ đầy đủ giao diện sáng tối và song ngữ Việt Anh đồng bộ cả ở khay hệ thống."*
+- **Mẹo chống lỗi khi demo:** Không bao giờ dùng mã độc thật để demo quét virus; nếu giảng viên hỏi tình huống phát hiện mối đe dọa, hãy mở phần giải thích bộ phân loại 4 trạng thái và nêu rõ lý do bảo vệ an toàn.
 
 #### F. Câu hỏi vấn đáp riêng cho chức năng này
 1. **Tại sao phải thêm cờ `-DisableRemediation` khi gọi `MpCmdRun.exe`?**  
