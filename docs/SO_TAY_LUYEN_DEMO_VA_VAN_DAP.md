@@ -202,36 +202,33 @@ C:\PBL4\
   - **SQLite `WAL` (`Write-Ahead Logging`):** Giống **sổ nháp ghi nối tiếp** ở cuối quyển — ghi nhanh và người đọc không bị chặn khi có người ghi.
 
 #### B. Luồng hoạt động nghiệp vụ (Step-by-step + Sơ đồ)
-1. Người dùng chạy `WindowsFormsApp.exe` → `Program.Main()` nâng `ServicePointManager.DefaultConnectionLimit = 64`, bật `TLS 1.2` và xin tạo named `Mutex` toàn cục.
-2. **Nếu `createdNew == false`:** Gọi `NotifyRunningInstance(targetUrl)` bắn HTTP `GET /restore` (hoặc `POST /capture` nếu truyền URL dòng lệnh) kèm header `X-DUT-Token` tới `127.0.0.1:8989`, sau đó thoát tiến trình thứ hai.
-3. **Nếu `createdNew == true`:** Khởi tạo `Form1` → `InitializeTrayIcon()` (tạo `NotifyIcon` + menu chuột phải) → `new MessageHandler(this)` → `DatabaseHelper.Initialize()` (tạo bảng `download_history`, bật `PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;`, tự bổ sung cột mới bằng `EnsureColumn()`).
-4. `Form1_Load()` khởi chạy song song `InitializeWebView()` (mở `public/html/index.html`) và `InitializeBrowserExtensionServer()` (lắng nghe `127.0.0.1:8989`). Nếu khởi chạy kèm cờ `/background` (do Registry `HKCU\Run` gắn vào), `OnShown()` tự ẩn ngay xuống Tray.
-5. Khi `WebView2` phát `NavigationCompleted` → `MessageHandler.SendHistoryOnStartup()` đọc `DatabaseHelper.GetAll()`, tự đổi các tác vụ đang dở từ phiên cũ (`downloading`, `preparing`, `queued`) sang **`paused`** rồi đẩy `HISTORY_DATA` xuống `download.js` để render lại danh sách.
-6. Khi nhấn dấu `[X]` (nếu bật `MinimizeToTrayOnClose`), `OnFormClosing()` đặt `e.Cancel = true` và ẩn xuống Tray để tải tiếp; chỉ khi chọn **Thoát ứng dụng** trong menu Tray (`_allowActualExit = true`) thì app mới dừng server IPC, gọi `_messageHandler.Shutdown()` (lưu `.dlmeta` sạch) và thoát.
+1. Khi bạn mở ứng dụng, việc đầu tiên nó làm là tự nới rộng giới hạn kết nối mạng mặc định lên tối đa 64 kết nối đồng thời tới cùng một máy chủ, bật chuẩn bảo mật kết nối hiện đại, rồi kiểm tra xem trên máy đã có một phiên bản nào khác đang chạy sẵn hay chưa.
+2. **Nếu phát hiện ứng dụng đã mở sẵn rồi:** Bản mới mở sẽ không tạo thêm cửa sổ thứ hai. Nó gửi một tín hiệu nội bộ kèm mã xác thực bảo vệ (và kèm đường dẫn tải nếu bạn mở bằng tham số dòng lệnh) sang bản đang chạy để kéo cửa sổ cũ bật lên trước mặt bạn, rồi bản thứ hai tự đóng lại ngay.
+3. **Nếu đây là bản đầu tiên đang chạy:** Ứng dụng dựng cửa sổ chính, gắn biểu tượng thu nhỏ ở khay hệ thống kèm thực đơn chuột phải, rồi mở cơ sở dữ liệu lịch sử cục bộ. Nếu cơ sở dữ liệu chưa có hoặc thiếu cột mới từ phiên bản cũ, ứng dụng tự tạo và tự nâng cấp tại chỗ, đồng thời bật chế độ ghi nhật ký song song để đọc lịch sử không làm vướng lúc đang ghi tiến độ.
+4. Tiếp theo, ứng dụng làm hai việc cùng lúc: nạp giao diện web hiện đại bên trong khung cửa sổ chính và mở một cổng tiếp nhận nội bộ riêng trên chính máy tính để chờ tiện ích trình duyệt gửi liên kết sang. Nếu bạn bật chế độ tự khởi động cùng Windows ở nền, cửa sổ sẽ tự ẩn ngay xuống khay hệ thống và hiện thông báo nhỏ góc màn hình thay vì bật lên che mất màn hình làm việc.
+5. Ngay khi giao diện tải xong, ứng dụng đọc lại toàn bộ lịch sử đã lưu từ lần trước để đưa lên màn hình. Riêng những tác vụ trước đó còn đang dở dang (đang tải, đang chuẩn bị hoặc đang chờ hàng đợi) đều được tự động đổi sang trạng thái **Đã tạm dừng** để bạn chủ động nhấn tiếp tục khi sẵn sàng.
+6. Lúc bạn bấm dấu **X** trên góc cửa sổ (khi bật tùy chọn thu nhỏ xuống khay hệ thống), ứng dụng không tắt hẳn mà chỉ ẩn xuống khay để các lượt tải tiếp tục chạy ngầm. Chỉ khi bạn nhấp chuột phải vào biểu tượng ở khay hệ thống và chọn **Thoát ứng dụng**, nó mới ngừng cổng tiếp nhận nội bộ, dừng gọn các luồng tải, lưu sạch trạng thái xuống đĩa rồi thoát hoàn toàn.
 
 ```mermaid
 sequenceDiagram
     participant U as Người dùng / Windows
-    participant P2 as Tiến trình thứ 2
-    participant P1 as Program.Main (Bản 1)
-    participant F1 as Form1 & TrayIcon
-    participant DB as DatabaseHelper (SQLite)
-    participant WV as WebView2 (index.html)
+    participant P2 as Lần mở thứ hai
+    participant P1 as Ứng dụng chính (lần mở đầu)
+    participant DB as Kho lịch sử cục bộ
+    participant UI as Giao diện trên màn hình
 
-    U->>P1: Chạy WindowsFormsApp.exe
-    P1->>P1: DefaultConnectionLimit = 64, TLS 1.2, Mutex (createdNew = true)
-    P1->>F1: new Form1(startInBackground, targetUrl)
-    F1->>DB: Initialize() -> WAL + synchronous=NORMAL
-    F1->>WV: EnsureCoreWebView2Async() -> Navigate(index.html)
-    F1->>F1: Start BrowserExtensionServer (127.0.0.1:8989)
-    WV-->>F1: NavigationCompleted
-    F1->>DB: SendHistoryOnStartup() -> Reset task dang do ve paused
-    DB-->>WV: PostWebMessageAsString (HISTORY_DATA)
-    U->>P2: Mở app lần 2 (kèm URL nếu có)
-    P2->>P2: Mutex đã tồn tại (createdNew = false)
-    P2->>P1: GET /restore hoặc POST /capture (kèm X-DUT-Token)
-    P1->>F1: BringToFrontAndRestore(maximize: true)
-    P2-->>U: Tự thoát ngay
+    U->>P1: Mở ứng dụng
+    P1->>P1: Nới giới hạn kết nối mạng và đánh dấu đã có bản đang chạy
+    P1->>DB: Mở hoặc tạo kho lịch sử (tự nâng cấp nếu bản cũ)
+    P1->>UI: Nạp giao diện và mở cổng tiếp nhận nội bộ
+    UI-->>P1: Báo giao diện đã sẵn sàng
+    P1->>DB: Đọc lịch sử, chuyển tác vụ dở dang sang Đã tạm dừng
+    DB-->>UI: Hiển thị lại toàn bộ danh sách cũ
+    U->>P2: Mở ứng dụng thêm lần nữa (có thể kèm đường link)
+    P2->>P2: Nhận ra đã có bản đang chạy sẵn
+    P2->>P1: Gửi tín hiệu đánh thức bản cũ (kèm link nếu có)
+    P1->>UI: Đưa cửa sổ cũ bật lên trước mặt
+    P2-->>U: Tự đóng ngay
 ```
 
 #### C. Bản đồ File & Code cốt lõi
@@ -329,28 +326,28 @@ Get-ChildItem .\WindowsFormsApp\bin\Debug\downloads.db*
 - **Ví dụ đời thực:** Giống việc **gọi điện hỏi kho hàng trước khi thuê xe**: *"Kiện hàng nặng bao nhiêu? Có cho bốc từng phần không? Mã tem phiên bản là gì?"*. Nếu kho không nghe máy (`HEAD` thất bại), ta đặt thử **đúng 1 gram hàng đầu tiên (`GET Range: bytes=0-0`)** để thử phản ứng. Mỗi lần xe chở hàng về (`HTTP 206`), ta kiểm tra lại tem niêm phong để chắc chắn không trộn hàng cũ với hàng mới.
 
 #### B. Luồng hoạt động nghiệp vụ (Step-by-step + Sơ đồ)
-1. Người dùng dán URL, chọn số luồng, bấm **Tải về** → `script.js` gọi `addDownloadTask()` → gửi JSON `START_DOWNLOAD` qua WebView2.
-2. `MessageHandler.HandleStartDownloadAsync()` lưu bản ghi `preparing` vào `downloads.db` → gọi `DownloadManager.StartAsync()` → `ExecuteStartHttpAsync()`.
-3. `RemoteProbe.InspectAsync()` gửi **`HEAD`** (chỉ đọc header bằng `HttpCompletionOption.ResponseHeadersRead`, ngắt ngay khi `using(resp)` đóng).
-4. Nếu `HEAD` lỗi, thiếu `Length`, hoặc không có `Accept-Ranges: bytes` → fallback gửi **`GET`** kèm header **`Range: bytes=0-0`**. Nếu trả `206` kèm `Content-Range: bytes 0-0/TỔNG` (đơn vị `bytes`) và **không có nén `gzip`/`br`/`deflate`** → xác nhận `SupportsRanges = true`.
-5. `RemoteProbe` chỉ giữ **Strong `ETag`** (loại bỏ Weak `ETag` có tiền tố `W/`), đọc `Last-Modified`, tên tệp từ `Content-Disposition` (fallback từ URL) và phân giải DNS ghi nhận `ServerIp`/`ResolvedIps` phục vụ chẩn đoán CDN.
-6. Khi `DownloadJob` gửi request tải từng phân đoạn, `ApplyIfRange()` đính kèm `If-Range` (ưu tiên Strong `ETag`, nếu không có dùng `Last-Modified`).
-7. Mỗi phản hồi đi qua `ValidateRangeResponse()` kiểm tra 6 lớp (mã `200`/`416`/`206`, `Content-Encoding`, `Content-Range` khớp `[start, end]`, `Content-Range.Length == TotalBytes`, `Content-Length == expectedLen`, và đối chiếu `ETag`/`Last-Modified` chống máy chủ bỏ qua `If-Range`). Sai phiên bản → ném `SourceChangedException` → `ResetInconsistentState()` xóa sạch tệp dở & `.dlmeta`.
+1. Bạn dán đường dẫn, chọn số luồng mong muốn rồi bấm nút **Tải về**. Giao diện lập tức tạo một thẻ tải mới ở trạng thái đang chuẩn bị và chuyển yêu cầu sang bộ phận xử lý phía sau.
+2. Ứng dụng ghi ngay tác vụ vào cơ sở dữ liệu lịch sử để dù có sự cố vẫn nhớ được bạn đã thêm tệp gì, rồi bắt đầu thăm dò máy chủ đích (nếu hàng đợi chưa đầy).
+3. Trước tiên, ứng dụng gửi một yêu cầu hỏi thông tin chỉ lấy phần tiêu đề chứ không tải nội dung tệp, nhằm xem dung lượng tệp, máy chủ có cho phép cắt nhỏ để tải nhiều phần hay không, và nhận diện tên tệp gốc.
+4. Nếu máy chủ từ chối cách hỏi này, không báo dung lượng, hoặc không nói rõ có hỗ trợ tải từng phần, ứng dụng tự chuyển sang cách dự phòng: xin thử đúng một byte đầu tiên. Nếu máy chủ trả về đúng một byte đó kèm tổng dung lượng gốc và **không nén nội dung trên đường truyền**, ứng dụng mới xác nhận được phép tải đa luồng; nếu không, ứng dụng tự động lùi về tải một luồng bình thường.
+5. Cùng lúc, ứng dụng ghi nhận mã nhận diện phiên bản mạnh của tệp (chỉ chấp nhận mã chắc chắn khớp từng byte, bỏ qua mã nhận diện yếu), thời điểm chỉnh sửa gần nhất, tên tệp gợi ý từ máy chủ và địa chỉ máy chủ để tiện theo dõi.
+6. Khi bắt đầu tải từng mảnh dữ liệu thật, ứng dụng luôn gửi kèm điều kiện bảo vệ phiên bản: nhờ máy chủ chỉ gửi mảnh dữ liệu nếu tệp vẫn đúng phiên bản ban đầu, còn nếu tệp đã thay đổi thì gửi lại cả tệp từ đầu để ứng dụng nhận ra ngay.
+7. Mỗi khi nhận phản hồi cho từng mảnh, ứng dụng kiểm tra lại sáu lớp an toàn: đúng là mảnh dữ liệu chứ không phải cả tệp hay báo vượt biên, không bị nén trên đường truyền, phạm vi bắt đầu và kết thúc khớp hoàn toàn với phần đã xin, tổng kích thước tệp không đổi, độ dài dữ liệu khớp đúng phần đã yêu cầu, và mã phiên bản cùng thời điểm sửa đổi không bị thay đổi. Nếu phát hiện tệp trên máy chủ đã đổi phiên bản giữa chừng (kể cả khi máy chủ phớt lờ điều kiện kiểm tra), ứng dụng lập tức hủy toàn bộ tác vụ, xóa tệp tải dở cùng tệp tiến độ để tuyệt đối không ghép trộn hai phiên bản khác nhau.
 
 ```mermaid
 flowchart TD
-    A["URL tải từ UI (START_DOWNLOAD)"] --> B["RemoteProbe.InspectAsync: Gửi HEAD"]
-    B -->|"Length > 0 và SupportsRanges"| F["FinishAsync: Lấy tên tệp + DNS IP"]
-    B -->|"Lỗi 403/405 hoặc thiếu Range/Length"| C["Fallback: GET Range bytes=0-0"]
-    C --> D{"HTTP 206, bytes 0-0/TỔNG, không nén gzip/br?"}
-    D -->|"Đúng"| E["SupportsRanges = true, Length = cr.Length"]
-    D -->|"Sai (HTTP 200 hoặc có nén)"| G["SupportsRanges = false (tải 1 luồng)"]
+    A["Người dùng bấm Tải về"] --> B["Hỏi thông tin tiêu đề từ máy chủ"]
+    B -->|"Có dung lượng và cho cắt phần"| F["Chốt tên tệp và thông tin máy chủ"]
+    B -->|"Bị từ chối hoặc thiếu thông tin"| C["Dự phòng: xin thử đúng 1 byte đầu tiên"]
+    C --> D{"Trả đúng 1 byte đầu, biết tổng kích thước, không nén?"}
+    D -->|"Đúng"| E["Cho phép tải đa luồng"]
+    D -->|"Không"| G["Chuyển về tải một luồng"]
     E --> F
     G --> F
-    F --> H["DownloadJob gửi Range + If-Range"]
-    H --> I{"ValidateRangeResponse()"}
-    I -->|"200 / 416 / lệch TotalBytes / ETag / Last-Modified"| J["SourceChangedException -> Xóa tệp dở và .dlmeta"]
-    I -->|"206 hợp lệ, đúng encoding, đúng biên"| K["Ghi dữ liệu vào đúng offset tệp đích"]
+    F --> H["Xin từng mảnh kèm điều kiện giữ nguyên phiên bản"]
+    H --> I{"Kiểm tra 6 lớp phản hồi từ máy chủ"}
+    I -->|"Phát hiện tệp đã đổi phiên bản hoặc sai biên"| J["Hủy tác vụ, xóa tệp dở và tệp tiến độ"]
+    I -->|"Hợp lệ, khớp đúng phiên bản và vị trí"| K["Cho phép ghi dữ liệu vào đúng chỗ trong tệp"]
 ```
 
 #### C. Bản đồ File & Code cốt lõi
@@ -439,34 +436,31 @@ curl.exe -sSL -D - -o NUL -H "Range: bytes=0-0" "https://archive.org/download/te
 - **Khi nào đa luồng thực sự tăng tốc?** Khi máy chủ **giới hạn tốc độ theo từng kết nối** (ví dụ mỗi kết nối chỉ 2 MiB/s) thì mở 2–16 luồng tăng tốc gần tuyến tính (`1,96×` → `8,08×`). Ngược lại, nếu 1 kết nối đã bão hòa băng thông mạng nhà bạn (như thực nghiệm trên `nodejs.org`/Cloudflare: 1 luồng đạt `19,71 MB/s`, ngang `curl.exe` `19,73 MB/s`), mở thêm luồng **không tăng tốc thêm** (`0,95×` – `0,75×`).
 
 #### B. Luồng hoạt động nghiệp vụ (Step-by-step + Sơ đồ)
-1. `SegmentPlanner.Split(info.Length, threads)` chia `[0, L - 1]` thành `min(requestedThreads, MaxThreads=16, max(1, L/256 KiB))` đoạn kín; phần dư `L % N` cộng `+1` byte cho các đoạn đầu.
-2. `DownloadJob.RunMultiSegmentAsync()` gọi `EnsureTargetFile()` rồi khởi tạo `workerCount` vòng lặp `RunWorkerLoopAsync()`.
-3. Mỗi worker khóa `_segmentsLock`: ưu tiên nhận đoạn chưa ai tải (`!s.Finished && !_activeSegments.Contains(s)`). Nếu hết đoạn rảnh, đang bật `DynamicThreads`, `Segments.Count < 64` và đoạn dài nhất còn `>= 512 KiB` → gọi `longest.TrySplit(newIndex, MinSplitSize, out newSeg)`.
-4. **Cơ chế chống ghi chồng lấn 3 lớp (trái tim của Work Stealing):**
-   - Trước khi ghi đĩa, Worker A gọi `seg.BeginWrite(n)` đặt chỗ **`_inFlight`**. `TrySplit()` luôn tính **`safeNext = Start + _downloaded + _inFlight`**, không bao giờ cắt vào vùng đang ghi dở.
-   - Sau `net.ReadAsync()`, Worker A đọc lại biên **`maxAllowed = seg.End - seg.NextByte + 1`** và kẹp cứng `n` (tránh ghi quá biên nếu `_end` vừa bị thu nhỏ).
-   - Khi `seg.NextByte > seg.End`, vòng `PumpAsync` thoát ngay, `using(resp)` đóng sớm stream HTTP 206 cũ; `DownloadSegmentOnceAsync` đánh dấu `seg.Finished = true`.
-5. Lỗi tạm thời được `DownloadSegmentWithRetryAsync()` thử lại tối đa **`5` lần** (`1s, 2s, 4s, 8s, 15s`), nối tiếp tại `seg.NextByte` (reset bộ đếm nếu có tiến triển byte).
-6. Mỗi `400 ms`, `DownloadManager.OnTick()` đẩy `DOWNLOAD_PROGRESS` lên `download.js` cập nhật từng thanh `.segment-bar` (và gắn chữ **`[Chia nhỏ động]`** khi số segment vượt mức ban đầu).
+1. Dựa vào tổng dung lượng tệp và số luồng bạn chọn (tối đa 16 luồng), ứng dụng chia toàn bộ tệp thành các phân đoạn liền nhau không hở, không chồng. Nếu tệp quá nhỏ (dưới ngưỡng 256 KB cho mỗi phần), ứng dụng tự giảm số phần xuống cho hợp lý thay vì mở nhiều kết nối dư thừa; nếu chia không đều thì vài phân đoạn đầu sẽ gánh thêm 1 byte dư.
+2. Ứng dụng chuẩn bị tệp đích có đúng độ dài dự kiến rồi tung số luồng làm việc tương ứng ra chạy song song.
+3. Mỗi luồng luôn ưu tiên nhận một phân đoạn còn dang dở mà chưa có ai phụ trách. Khi không còn phân đoạn trống nào, nếu bạn đang bật chế độ **chia nhỏ động**, tổng số phân đoạn chưa chạm trần 64 và phân đoạn còn lại dài nhất vẫn đủ lớn (từ 512 KB trở lên), luồng vừa rảnh sẽ xin cắt đôi phần chưa tải của phân đoạn đó để gánh giúp nửa sau.
+4. Để hai luồng tuyệt đối **không ghi đè lên nhau và không bỏ sót dù chỉ một byte**, ứng dụng áp dụng **3 lớp bảo vệ**:
+   - **Lớp 1 — Giữ chỗ phần đang ghi dở:** Trước khi viết một đợt dữ liệu xuống ổ đĩa, luồng thứ nhất luôn đánh dấu riêng phần mình sắp ghi để luồng kia không bao giờ cắt phạm vào vùng đó; chỉ khi ghi xong mới cập nhật lại vị trí đã hoàn tất và bỏ đánh dấu.
+   - **Lớp 2 — Kiểm tra lại ranh giới ngay sau khi nhận mạng:** Khi gói dữ liệu từ mạng về tới nơi, luồng thứ nhất kiểm tra lại xem điểm kết thúc của mình có vừa bị thu hẹp lại hay không; nếu bị cắt ngắn thì tự cắt bớt lượng byte sắp ghi để không vượt ranh giới.
+   - **Lớp 3 — Đóng sớm kết nối cũ:** Ngay khi đã chạm đúng điểm kết thúc mới, luồng thứ nhất dừng vòng đọc và đóng ngay kết nối mạng cũ thay vì cố tải hết phạm vi cũ, rồi coi như phân đoạn của mình đã xong trọn vẹn.
+5. Nếu gặp lỗi mạng tạm thời hoặc chờ dữ liệu quá 30 giây, phân đoạn đó tự thử tải lại tối đa 5 lần với thời gian nghỉ tăng dần (1, 2, 4, 8 rồi 15 giây) và tiếp tục ngay từ byte cuối cùng đã ghi được; hễ có thêm dữ liệu mới thì bộ đếm số lần thử được đặt lại.
+6. Cứ khoảng 0,4 giây, ứng dụng gom tiến độ của từng phân đoạn, tính tốc độ mượt và gửi lên màn hình để cập nhật thanh tiến độ; nếu số phân đoạn tăng lên so với ban đầu, giao diện gắn thêm nhãn **[Chia nhỏ động]**, và khi hoàn tất sẽ ghi rõ cả số luồng làm việc lẫn tổng số phân đoạn.
 
 ```mermaid
 sequenceDiagram
-    participant WA as Worker A (Seg 0)
-    participant S0 as Segment 0 (_lock)
-    participant WB as Worker B (Vừa rảnh)
-    participant FS as FileStream (TargetPath)
+    participant WA as Luồng A (đang tải phần đầu)
+    participant S0 as Bộ theo dõi ranh giới đoạn đầu
+    participant WB as Luồng B (vừa rảnh việc)
+    participant D as Tệp đích trên ổ đĩa
 
-    WA->>S0: BeginWrite(81920)
-    S0->>S0: Đặt chỗ _inFlight = 81920
-    WA->>FS: WriteAsync(buffer, 0, 81920)
-    WB->>S0: TrySplit(newIndex, 512 KiB, out newSeg)
-    Note over S0: safeNext = Start + _downloaded + _inFlight
-    Note over S0: splitPoint = safeNext + (End - safeNext + 1)/2
-    Note over S0: _end = splitPoint - 1 (tránh _inFlight)
-    S0-->>WB: Trả về newSeg [splitPoint, oldEnd]
-    WA->>S0: CommitWrite(81920) -> _downloaded += 81920, _inFlight = 0
-    WA->>WA: Kiểm tra seg.NextByte > seg.End -> break, đóng sớm HTTP 206 cũ
-    WB->>FS: Mở FileStream riêng, Seek(splitPoint), tải [splitPoint, oldEnd]
+    WA->>S0: Đánh dấu vùng byte sắp ghi xuống đĩa
+    WA->>D: Ghi đợt dữ liệu vừa nhận vào đúng vị trí
+    WB->>S0: Xin cắt đôi phần còn lại của đoạn đầu
+    Note over S0: Bỏ qua vùng A đang ghi dở, chỉ cắt đôi phần chưa ai chạm tới
+    S0-->>WB: Giao nửa sau cho luồng B, thu hẹp điểm cuối của luồng A
+    WA->>S0: Xác nhận đã ghi xong và gỡ đánh dấu
+    WA->>WA: So lại ranh giới mới, nếu đã chạm đích thì đóng sớm kết nối cũ
+    WB->>D: Mở luồng ghi riêng, nhảy tới điểm cắt và tải nốt nửa sau
 ```
 
 #### C. Bản đồ File & Code cốt lõi
@@ -553,28 +547,27 @@ Get-Content "$env:LOCALAPPDATA\DUTDownloadAccelerator\logs\download_metrics.csv"
 - **Nhớ kỹ ranh giới thuật ngữ:** Cơ chế `FileStream.Seek` + `SetLength` + `WriteAsync` **KHÔNG phải Zero-Copy**. Dữ liệu vẫn đi qua **4 tầng bộ đệm**: (1) NIC/Kernel Socket Buffer → (2) User-space `byte[81920]` → (3) Windows OS Page Cache → (4) Ổ đĩa vật lý. Nó chỉ **bỏ pha đọc–ghép tệp tạm**, nên giảm 50% lượng đọc/ghi **logic** tầng tiến trình (chứ không khẳng định giảm 50% hao mòn vật lý SSD).
 
 #### B. Luồng hoạt động nghiệp vụ (Step-by-step + Sơ đồ)
-1. Trong `DownloadManager.ExecuteStartHttpAsync()`, với tác vụ tải mới (`resume == null && info.Length > 0`), gọi `CheckDiskSpace(folder, info.Length)` đọc `DriveInfo.AvailableFreeSpace`.
-2. Nếu ổ đích không đủ dung lượng: quét mọi ổ `Fixed`/`Removable` sẵn sàng.
-   - Có ổ khác đủ chứa → ném `DiskSpaceException(isAllDrivesFull: false, suggestedDrive: bestName, ...)`.
-   - Mọi ổ đều thiếu → ném `DiskSpaceException(isAllDrivesFull: true, ...)`.
-   - `MessageHandler` cập nhật `downloads.db` rồi gửi `DISK_SPACE_WARNING` (hiện popup đề xuất đổi ổ lưu) và `DOWNLOAD_ERROR`.
-3. Khi bắt đầu tải đa luồng, `DownloadJob.EnsureTargetFile()` gọi `fs.SetLength(TotalBytes)` (chỉ đổi kích thước logic `EOF`, không bảo đảm chống phân mảnh 100%).
-4. Mỗi worker mở `FileStream` với `FileShare.ReadWrite` và **`bufferSize = 1`** (tránh giữ đệm ẩn trong .NET), gọi `fs.Seek(start, SeekOrigin.Begin)` và ghi thẳng vào đúng dải byte của mình.
-5. Nếu ghi đĩa hoặc `Flush(true)` gặp lỗi hết ổ cứng thật (ví dụ trên ổ NTFS nén `compact /c` nơi `SetLength` vẫn qua nhưng ghi thật đầy): `IsFatal()` bắt mã Win32 **`112` (`ERROR_DISK_FULL`)** hoặc **`39` (`ERROR_HANDLE_DISK_FULL`)** để dừng ngay (không retry 5 lần) và `Describe()` xuất thông báo rõ ràng.
-6. Khi mọi worker xong, `VerifyIntegrity()` chạy **5 lớp kiểm tra**: (1) mọi segment `Finished` & `Downloaded >= Length`, (2) `sorted[0].Start == 0`, (3) `sorted[i].End + 1 == sorted[i+1].Start` (không khe hở/chồng lấn), (4) `sorted.Last().End == TotalBytes - 1` và tổng `Length == TotalBytes`, (5) `FileInfo.Length == TotalBytes`.
+1. Trước khi tạo một tệp tải mới (không phải tác vụ tải tiếp từ lần trước), ứng dụng kiểm tra dung lượng trống thực tế của ổ đĩa đích mà bạn đã chọn.
+2. Nếu ổ đích không đủ chỗ trống, ứng dụng quét nhanh các ổ đĩa cố định và ổ di động khác đang sẵn sàng trên máy:
+   - Nếu có ổ khác còn đủ dung lượng, ứng dụng lưu trạng thái lỗi, báo cảnh báo lên màn hình kèm dung lượng trống của ổ hiện tại và **đề xuất bạn chuyển thư mục lưu sang ổ còn rộng nhất**.
+   - Nếu tất cả các ổ trên máy đều không đủ chỗ, ứng dụng tự hủy lượt tải để bảo vệ hệ thống.
+3. Khi ổ đích đủ chỗ, ứng dụng đặt trước kích thước logic của tệp đích bằng đúng tổng dung lượng cần tải (lưu ý thao tác này chỉ đặt độ dài logic chứ không bảo đảm dữ liệu nằm liền mạch một vùng cluster trên ổ đĩa).
+4. Mỗi luồng mở quyền ghi chia sẻ riêng vào cùng tệp đích, tắt bộ đệm ẩn ở tầng ứng dụng để dữ liệu vừa ghi xong là chuyển thẳng sang bộ đệm hệ điều hành, rồi nhảy đúng tới vị trí byte của mình để ghi trực tiếp (bỏ hoàn toàn bước tạo tệp tạm rồi ghép lại). Nhắc lại rõ đây là **ghi tệp trực tiếp theo vị trí byte** qua 4 tầng bộ đệm, không phải truyền không sao chép.
+5. Nếu trong lúc ghi thật hoặc lúc ép đẩy dữ liệu xuống đĩa phát sinh lỗi **hết dung lượng ổ cứng** (ví dụ trên phân vùng bật nén khiến bước đặt kích thước ban đầu vẫn lọt qua nhưng khi ghi dữ liệu thật lại đầy ổ), ứng dụng nhận diện ngay đây là lỗi không thể tự khắc phục bằng cách tải lại, dừng tức thì và hiện thông báo tiếng Việt/Anh rõ ràng thay vì cố thử lại 5 lần vô ích.
+6. Khi toàn bộ các luồng báo đã hoàn tất, ứng dụng thực hiện **kiểm toán toàn vẹn 5 lớp** trước khi công nhận thành công: mọi phân đoạn đều đã tải xong và đủ độ dài; phân đoạn đầu tiên bắt đầu đúng từ byte 0; các phân đoạn nối tiếp khít nhau không hở, không chồng lấn; phân đoạn cuối kết thúc đúng byte cuối cùng của tệp và tổng chiều dài khớp tuyệt đối; cuối cùng kích thước tệp thật trên ổ đĩa phải bằng đúng dung lượng dự kiến. Vượt qua đủ 5 lớp, ứng dụng mới tính mã băm xác thực, xóa tệp theo dõi tiến độ và chuyển sang quét mã độc.
 
 ```mermaid
 flowchart TD
-    A["Tạo tác vụ mới (resume == null)"] --> B["DownloadManager.CheckDiskSpace(folder, Length)"]
-    B -->|"Ổ đích không đủ"| C{"Có ổ khác đủ chỗ?"}
-    C -->|"Có"| D["DiskSpaceException: Gợi ý đổi ổ -> Popup UI"]
-    C -->|"Không"| E["DiskSpaceException: Hủy tải toàn hệ thống"]
-    B -->|"Đủ chỗ"| F["EnsureTargetFile(): fs.SetLength(TotalBytes) (đổi EOF)"]
-    F --> G["Mỗi worker mở FileStream (FileShare.ReadWrite, bufferSize=1)"]
-    G --> H["fs.Seek(start) -> WriteAsync (qua 4 tầng bộ đệm) -> Flush(true)"]
-    H -->|"IOException Win32 112 / 39"| I["IsFatal() = true -> Dừng ngay, báo ERROR_DISK_FULL"]
-    H -->|"Tải xong mọi worker"| J["VerifyIntegrity() kiểm tra 5 lớp"]
-    J --> K["ComputeSha256() -> Xóa .dlmeta -> Quét Defender"]
+    A["Bắt đầu một tác vụ tải mới"] --> B["Kiểm tra dung lượng trống của ổ đĩa đích"]
+    B -->|"Không đủ chỗ"| C{"Có ổ khác trên máy đủ chỗ?"}
+    C -->|"Có"| D["Báo cảnh báo và gợi ý đổi sang ổ trống hơn"]
+    C -->|"Không"| E["Hủy lượt tải để bảo vệ hệ thống"]
+    B -->|"Đủ chỗ"| F["Đặt trước kích thước logic cho tệp đích"]
+    F --> G["Từng luồng mở chung tệp đích theo quyền chia sẻ, bỏ đệm ẩn"]
+    G --> H["Nhảy tới đúng vị trí byte và ghi trực tiếp (qua 4 tầng bộ đệm)"]
+    H -->|"Đầy đĩa thật lúc ghi hoặc ép lưu"| I["Dừng ngay, báo lỗi hết dung lượng ổ đĩa"]
+    H -->|"Mọi luồng đã xong"| J["Kiểm toán toàn vẹn 5 lớp trên mọi phân đoạn và tệp đích"]
+    J --> K["Tính mã băm xác thực, xóa tệp tiến độ và quét mã độc"]
 ```
 
 #### C. Bản đồ File & Code cốt lõi
@@ -671,26 +664,27 @@ compact /c Z:\
 - **Ghi nguyên tử `.dlmeta`:** Giống việc **viết bản hợp đồng mới ra giấy nháp (`.dlmeta.tmp`)**, ép mực khô (`WriteThrough` + `Flush(true)`), rồi tráo chỗ nhanh bằng `File.Replace` để không bao giờ bị cụt file JSON giữa chừng.
 
 #### B. Luồng hoạt động nghiệp vụ (Step-by-step + Sơ đồ)
-1. **Trong khi tải:** Cứ đủ **`2 MiB`** (`FlushCheckpointIntervalBytes`), `PumpAsync()` gọi `FlushAndCheckpoint(dfs, seg)`: ép `fs.Flush(true)` (`FlushFileBuffers`), đọc lại trọn khối 2 MiB bằng buffer `64 KiB` tính SHA-256 và lưu danh sách **liên tục từ offset 0** (không cắt trần 16 checkpoint như bản cũ).
-2. **Lưu `.dlmeta`:** `DownloadManager.OnTick()` gọi `SaveMetaSafe(cleanShutdown: false)` mỗi `~2 giây`; chỉ khi người dùng nhấn **Pause** hoặc thoát app chuẩn (`Shutdown()`) mới đặt `cleanShutdown: true`. `MetaStore.Save()` tính `SavedAtUtcTicks` + `MetaHash` (SHA-256 toàn JSON), ghi ra `.dlmeta.tmp` với `FileOptions.WriteThrough` + `fs.Flush(true)`, rồi gọi `File.Replace(tmp, path, null)`.
-3. **Khi nhấn Resume / mở lại app (`DownloadManager.ResolveTarget`):**
-   - `MetaStore.LoadWithDiagnostics()` đọc **cả `.dlmeta` lẫn `.dlmeta.tmp`**, xác thực cấu trúc và `MetaHash`; chọn bản hợp lệ mới hơn, tự dọn hoặc promote tệp `.tmp`.
-   - `MetaStore.ReconcileWithSqlite()` gọi `VerifyAndRewindForResume()` trên cả ứng viên `.dlmeta` và SQLite `segments_json`, chọn nguồn có **`TotalVerifiedBytes` lớn nhất đã xác minh được trên đĩa** (ưu tiên `.dlmeta` nếu bằng nhau).
-   - `VerifyAndRewindForResume()` **duyệt xuôi từ offset `0`** qua mọi khối 2 MiB: gặp khối đầu tiên lệch SHA-256 (hoặc khi `CleanShutdown == false` có phần chưa flush), dừng ngay để **giữ nguyên các khối hợp lệ phía trước** và tua `Downloaded` về đầu khối lỗi. *(Vẫn giữ nhánh tương thích ngược cho `.dlmeta` cũ chỉ lưu 64 KiB đuôi.)*
+1. **Trong lúc đang tải:** Cứ sau mỗi **2 MiB** dữ liệu mới được ghi vào một phân đoạn, ứng dụng ép hệ điều hành đẩy toàn bộ dữ liệu từ bộ nhớ đệm xuống ổ đĩa vật lý, rồi đọc lại **trọn khối 2 MiB** vừa ghi để tính một mã dấu vân tay số và lưu thành danh sách liên tục tính từ đầu phân đoạn (không giới hạn số mốc kiểm tra ở mức 16 như trước đây).
+2. **Cách lưu tệp tiến độ an toàn:** Trong khi đang tải, ứng dụng lưu tệp tiến độ định kỳ khoảng mỗi 2 giây kèm dấu hiệu **tắt không chuẩn**; chỉ khi bạn chủ động bấm **Tạm dừng** hoặc thoát ứng dụng đúng cách thì mới đánh dấu **tắt sạch sẽ**. Mỗi lần lưu, ứng dụng gắn thêm thời điểm lưu và mã kiểm tra toàn vẹn của chính nội dung tệp tiến độ, viết trọn vẹn bản mới ra một tệp tạm, ép ghi xuyên qua bộ nhớ đệm xuống đĩa rồi mới tráo đổi nguyên tử thay cho tệp cũ để tránh tình trạng cụt file khi sập nguồn.
+3. **Khi bạn bấm Tiếp tục hoặc mở lại ứng dụng sau sự cố:**
+   - Ứng dụng đọc đồng thời cả tệp tiến độ chính lẫn tệp tiến độ tạm (nếu còn sót lại), kiểm tra cấu trúc và mã kiểm tra toàn vẹn, giữ lại bản hợp lệ mới hơn rồi dọn sạch tệp tạm.
+   - Tiếp đó, ứng dụng đặt cả hai nguồn thông tin (tệp tiến độ đi kèm tệp tải và bản sao lưu trong cơ sở dữ liệu lịch sử) lên bàn cân kiểm chứng thực tế trên ổ đĩa.
+   - Với từng phân đoạn, ứng dụng **duyệt xuôi từ byte đầu tiên** qua từng khối 2 MiB: nếu tất cả các khối đều khớp dấu vân tay và trước đó tắt sạch sẽ thì tiếp tục ngay tại vị trí cũ; hễ gặp khối đầu tiên bị sai lệch dù chỉ 1 byte (ở đầu, giữa hay cuối tệp) hoặc còn phần chưa được ép ghi do tắt đột ngột, ứng dụng dừng ngay tại khối đó, **giữ nguyên toàn bộ các khối lành lặn đứng trước** và chỉ lùi lại để tải bù từ đầu khối hỏng.
+   - Cuối cùng, ứng dụng chọn nguồn nào có **tổng lượng byte đã xác minh hợp lệ trên đĩa lớn hơn** để bắt đầu tải tiếp (nếu hai nguồn bằng nhau thì ưu tiên tệp tiến độ cạnh tệp tải). Ngoài ra vẫn giữ đường dự phòng tương thích ngược nếu gặp tệp tiến độ phiên bản cũ chỉ lưu 64 KiB ở phần đuôi.
 
 ```mermaid
 flowchart TD
-    A["Tải mỗi 2 MiB trong PumpAsync"] --> B["FlushAndCheckpoint: fs.Flush(true) + SHA-256 trọn khối 2 MiB"]
-    B --> C["SaveMetaSafe(cleanShutdown): SavedAtUtcTicks + MetaHash"]
-    C --> D["MetaStore.Save: WriteThrough + Flush(true) -> .dlmeta.tmp -> File.Replace"]
+    A["Đang tải, đủ mỗi khối 2 MiB"] --> B["Ép ghi xuống đĩa và tạo mã kiểm tra cho trọn khối 2 MiB"]
+    B --> C["Gắn thời điểm lưu, cờ tắt sạch hay đột ngột và mã kiểm tra toàn bộ thông tin"]
+    C --> D["Ghi ra tệp tạm xuyên thẳng xuống đĩa rồi tráo đổi nguyên tử thành tệp chính"]
 
-    E["Resume / Mở lại app -> ResolveTarget()"] --> F["LoadWithDiagnostics: Đọc .dlmeta & .dlmeta.tmp, kiểm MetaHash"]
-    F --> G["ReconcileWithSqlite: So sánh ứng viên .dlmeta vs SQLite"]
-    G --> H["VerifyAndRewindForResume: Duyệt XUÔI từ offset 0"]
-    H --> I{"Mọi khối 2 MiB khớp SHA-256?"}
-    I -->|"Khớp hết"| J["Giữ toàn bộ byte hợp lệ, tải tiếp từ NextByte"]
-    I -->|"Sai ở khối k"| K["Dừng tại k: GIỮ khối 0..k-1, tua Downloaded về đầu khối k"]
-    K --> L["Chọn nguồn có TotalVerifiedBytes lớn hơn để Resume"]
+    E["Người dùng Tiếp tục hoặc mở lại ứng dụng"] --> F["Đọc cả tệp tiến độ chính lẫn tệp tạm, loại bản hỏng và dọn tệp tạm"]
+    F --> G["Đối chiếu hai nguồn: tệp tiến độ và cơ sở dữ liệu lịch sử"]
+    G --> H["Duyệt xuôi từ đầu qua từng khối 2 MiB trên ổ đĩa thật"]
+    H --> I{"Tất cả các khối đều khớp dấu vân tay?"}
+    I -->|"Khớp toàn bộ"| J["Giữ trọn dữ liệu cũ và tải tiếp ngay từ chỗ dừng"]
+    I -->|"Lệch tại một khối bất kỳ"| K["Giữ mọi khối lành lặn đứng trước, chỉ lùi về đầu khối hỏng"]
+    K --> L["Chọn nguồn có lượng dữ liệu xác minh hợp lệ lớn hơn để tải tiếp"]
 ```
 
 #### C. Bản đồ File & Code cốt lõi
@@ -787,23 +781,23 @@ certutil -hashfile "C:\duong\dan\file.mp4" SHA256
   - **Token Bucket / Virtual Clock (`SpeedLimiter`):** Giống **một đồng hồ phát vé chung** cho tất cả xe tải trong công ty. Xe nào muốn đi qua chở `n` byte thì phải tính thời gian chờ `cost = n / BytesPerSecond` trên đồng hồ ảo `_nextAvailableTicks`, rồi gọi `Task.Delay(delayMs)` (ngủ bất đồng bộ, không chiếm chết thread).
 
 #### B. Luồng hoạt động nghiệp vụ (Step-by-step + Sơ đồ)
-1. **Hàng đợi FIFO:** Khi gọi `DownloadManager.StartAsync()`, dưới `lock (_queueLock)`, nếu `!forceStart && _maxConcurrentDownloads > 0 && (ActiveDownloadingCount + ActivePreparingCount) >= _maxConcurrentDownloads` → đưa `PendingDownloadItem` vào cuối `_pendingQueue` và phát trạng thái `queued` (**chưa mở bất kỳ socket nào!**).
-2. Khi một tác vụ chuyển sang `Completed`, `Failed`, `Cancelled` hoặc `Paused`, `OnJobChanged()` gọi `CheckAndProcessQueue()`. Hàm này lấy lần lượt tác vụ đầu tiên ở `_queue` (ưu tiên job đã khởi tạo đang chờ Resume) rồi đến `_pendingQueue[0]` (FIFO) cho tới khi chạm trần `_maxConcurrentDownloads`.
-3. Người dùng bấm nút tia chớp (**`ForceStart`**) → JS gửi `FORCE_START_DOWNLOAD` → `DownloadManager.ForceStart()` rút tác vụ ra khỏi `_pendingQueue` và chạy ngay lập tức bất kể trần hàng đợi.
-4. **Giới hạn tốc độ:** Người dùng chỉnh giới hạn trên Header (`SET_SPEED_LIMIT`) hoặc Cài đặt (`SAVE_SETTINGS`) → `MessageHandler` cập nhật `_manager.SpeedLimitBytesPerSecond = kbps * 1024L`. Mọi `DownloadJob` và `FtpJob` dùng **chung duy nhất 1 đối tượng `_limiter`**, gọi `await _limiter.WaitAsync(n, ct)` ngay trước `dest.WriteAsync()`.
+1. **Xếp hàng chờ theo thứ tự vào trước ra trước (FIFO):** Khi bạn thêm một tác vụ tải mới mà số tác vụ đang chạy đã chạm mức tối đa cho phép (mặc định là 2), ứng dụng không mở ngay kết nối mạng để thăm dò máy chủ mà cất tác vụ đó vào cuối danh sách chờ và hiển thị trạng thái **Chờ tải (Trong hàng đợi)**. Nhờ vậy dù bạn thêm liền 50 hay 100 liên kết cũng không làm nghẽn mạng.
+2. **Tự động đẩy tác vụ kế tiếp:** Mỗi khi có một tác vụ hoàn tất, gặp lỗi, bị hủy hoặc tạm dừng, ứng dụng lập tức giải phóng chỗ trống và kéo tác vụ đứng đầu hàng ra chạy tiếp theo đúng thứ tự (ưu tiên tác vụ đã chuẩn bị sẵn đang chờ tiếp tục, sau đó đến tác vụ mới nằm đầu hàng chờ).
+3. **Bỏ qua hàng đợi khi cần gấp:** Nếu bạn bấm nút **biểu tượng tia chớp** trên một thẻ đang chờ, ứng dụng rút ngay tác vụ đó khỏi hàng đợi và cho chạy lập tức dù đang chạm trần số lượng tải đồng thời.
+4. **Điều tiết tốc độ chung toàn ứng dụng:** Khi bạn chỉnh giới hạn băng thông trên thanh tiêu đề hoặc trong Cài đặt, ứng dụng cập nhật ngay một bộ điều tiết duy nhất dùng chung cho mọi luồng của tất cả các tác vụ (cả HTTP lẫn FTP). Mỗi đợt dữ liệu về trước khi ghi xuống đĩa đều xin lượt qua chiếc đồng hồ ảo chung này: nếu chạy nhanh hơn ngưỡng cho phép, luồng đó tự nghỉ bất đồng bộ đúng phần thời gian dư để giữ **tổng tốc độ cả ứng dụng** bám sát mức bạn đặt (có cho phép vọt ngắn trong 0,5 giây sau khi mạng nghỉ để không bị giật cục).
 
 ```mermaid
 flowchart TD
-    A["START_DOWNLOAD (taskId)"] --> B{"activeTotal >= MaxConcurrentDownloads và !forceStart?"}
-    B -->|"Có (Hàng đợi đầy)"| C["Thêm vào cuối _pendingQueue (CHƯA mở socket)"]
-    C --> D["Gửi state = queued lên UI"]
-    B -->|"Không (Còn slot)"| E["Tăng _activePreparingCount -> Probe & Tải"]
-    E --> F["PumpAsync gọi _limiter.WaitAsync(n, ct) (Virtual Clock chung)"]
-    F --> G["Ghi đĩa -> Cập nhật tiến độ mỗi 400ms"]
-    G --> H{"Hoàn tất / Lỗi / Hủy / Pause?"}
-    H -->|"Có"| I["CheckAndProcessQueue(): Lấy _queue[0] rồi _pendingQueue[0] (FIFO)"]
+    A["Người dùng thêm một tác vụ tải mới"] --> B{"Số tác vụ đang chạy đã chạm trần?"}
+    B -->|"Đã đầy và không ưu tiên"| C["Đưa vào cuối hàng đợi, chưa mở kết nối mạng"]
+    C --> D["Hiển thị trạng thái Chờ tải trên giao diện"]
+    B -->|"Còn chỗ trống"| E["Dò thông tin máy chủ và bắt đầu tải"]
+    E --> F["Mỗi đợt dữ liệu đều xin lượt qua bộ điều tiết tốc độ chung"]
+    F --> G["Ghi xuống đĩa và cập nhật tiến độ mỗi 0,4 giây"]
+    G --> H{"Hoàn tất, lỗi, hủy hay tạm dừng?"}
+    H -->|"Có"| I["Rút tác vụ đứng đầu hàng đợi ra chạy tiếp theo FIFO"]
     I --> E
-    D -->|"Bấm ForceStart (tia chớp)"| J["Rút khỏi _pendingQueue -> Chạy ngay"]
+    D -->|"Người dùng bấm nút tia chớp ưu tiên"| J["Rút thẳng khỏi hàng đợi để chạy ngay"]
     J --> E
 ```
 
@@ -874,29 +868,29 @@ if (delayMs > 0)
 - **Phạm vi trung thực:** Ứng dụng hỗ trợ **System Proxy**, **HTTP Proxy** (kèm Basic Auth `407`) và **HTTPS `CONNECT`**. **Không hỗ trợ SOCKS5** trên nền tảng .NET Framework 4.8 (vì `System.Net.WebProxy` / `ServicePointManager` không hỗ trợ lược đồ `socks5://`).
 
 #### B. Luồng hoạt động nghiệp vụ (Step-by-step + Sơ đồ)
-1. Người dùng mở **Cài đặt → Proxy**, chọn chế độ (`Direct` / `System Proxy` / `Manual HTTP Proxy` kèm tùy chọn xác thực `Username`/`Password`).
-2. Giao diện (`index.html`, `script.js`) chỉ hiển thị `HTTP / HTTPS (CONNECT)` (đã gỡ `<option value="socks5">`). Nếu người dùng từng có cấu hình `socks5` cũ trong `settings.json`, UI tự chuyển về `http` và hiện thông báo cảnh báo.
-3. Khi bấm **Kiểm tra Proxy**, JS gửi `TEST_PROXY` → `MessageHandler.HandleTestProxyAsync()` → `ProxyTester.TestConnectionAsync()` gọi `DownloadManager.ValidateProxySettings()` trước khi gửi `HEAD` (tự fallback sang HTTP nếu proxy công cộng không hỗ trợ TLS/CONNECT).
-4. Khi bấm **Lưu cài đặt**, `MessageHandler.HandleSaveSettings()` cũng kiểm tra `ValidateProxySettings()`; nếu hợp lệ thì gọi `_manager.ApplySettings(settings)` → `UpdateProxy()` tạo lại `HttpClient` mới với `AllowAutoRedirect = false`, `UseCookies = false`, `AutomaticDecompression = None`, và bọc trong `new SafeRedirectHandler(handler, 8)`.
-5. Trong quá trình tải, mỗi khi máy chủ trả `301/302/303/307/308`: `SafeRedirectHandler.SendAsync()` kiểm tra trần `8` lần redirect, chỉ cho phép lược đồ `http`/`https`, **xóa `Cookie`, `Authorization`, `Proxy-Authorization` khi khác origin** (`scheme`/`host`/`port`), và **xóa `Referer` khi hạ cấp `HTTPS → HTTP`**.
+1. Bạn mở **Cài đặt**, vào mục **Proxy** và chọn kiểu kết nối: kết nối trực tiếp, dùng Proxy hệ thống Windows, hoặc khai báo thủ công HTTP Proxy (kèm tên đăng nhập và mật khẩu nếu Proxy yêu cầu).
+2. Giao diện chỉ cung cấp tùy chọn **HTTP / HTTPS (qua đường hầm CONNECT)** và đã gỡ bỏ hoàn toàn tùy chọn SOCKS5. Nếu tệp cấu hình cũ còn sót lại thiết lập SOCKS5, giao diện sẽ tự báo cảnh báo và chuyển về HTTP.
+3. Khi bạn bấm **Kiểm tra kết nối**, ứng dụng kiểm tra tính hợp lệ trước rồi gửi yêu cầu thăm dò thử qua Proxy và trả lại kết quả kèm độ trễ tính bằng mili-giây (nếu Proxy công cộng chặn đường hầm bảo mật HTTPS thì tự thử lại qua HTTP thường).
+4. Khi bạn bấm **Lưu cài đặt**, ứng dụng kiểm tra lại một lần nữa để chắn chắn không lưu cấu hình SOCKS5 không được hỗ trợ trên nền tảng .NET Framework 4.8. Nếu hợp lệ, ứng dụng tạo mới bộ kết nối mạng với hai chốt an toàn: **tắt kho Cookie dùng chung** và **tắt tính năng tự động chuyển hướng** để tự kiểm soát từng bước.
+5. Trong suốt quá trình tải, hễ máy chủ phản hồi lệnh chuyển hướng (sang địa chỉ mới), bộ kiểm soát chuyển hướng an toàn sẽ đứng ra gác cửa: chặn nếu chuyển hướng quá 8 lần hoặc trỏ sang giao thức không phải web; nếu địa chỉ mới **khác nguồn** (khác giao thức, tên miền hoặc cổng) thì tự động **cắt bỏ các thông tin xác thực nhạy cảm** như Cookie và khóa đăng nhập; còn nếu bị **hạ cấp từ kết nối mã hóa sang không mã hóa** thì cắt thêm luôn thông tin trang giới thiệu.
 
 ```mermaid
 flowchart TD
-    A["Cấu hình Proxy trên UI (SAVE_SETTINGS / TEST_PROXY)"] --> B{"DownloadManager.ValidateProxySettings()"}
-    B -->|"Type == socks5"| C["Từ chối rõ ràng (SOCKS5 chưa hỗ trợ trên .NET 4.8)"]
-    B -->|"Hợp lệ (Direct / System / HTTP)"| D["CreateHttpClient(): AllowAutoRedirect=false, UseCookies=false"]
-    D --> E["Bọc HttpClientHandler trong SafeRedirectHandler(maxRedirects = 8)"]
-    E --> F["Gửi request HTTP/HTTPS"]
-    F --> G{"Phản hồi 301/302/303/307/308?"}
-    G -->|"Không"| H["Trả response cho RemoteProbe / DownloadJob"]
-    G -->|"Có"| I{"redirectCount < 8 và scheme là http/https?"}
-    I -->|"Không"| J["Ném DownloadException (Chặn redirect nguy hiểm)"]
-    I -->|"Có"| K{"sameOrigin (scheme, host, port)?"}
-    K -->|"Khác origin"| L["Cắt bỏ Cookie, Authorization, Proxy-Authorization"]
-    K -->|"Cùng origin"| M["Giữ header cần thiết"]
-    L --> N{"Hạ cấp HTTPS -> HTTP?"}
+    A["Người dùng cấu hình hoặc bấm Kiểm tra Proxy"] --> B{"Cấu hình có được nền tảng hỗ trợ?"}
+    B -->|"Là SOCKS5"| C["Từ chối và hiển thị cảnh báo rõ ràng"]
+    B -->|"Hợp lệ (Trực tiếp / Hệ thống / HTTP)"| D["Tạo bộ kết nối mạng mới: tắt Cookie chung và tắt tự chuyển hướng"]
+    D --> E["Gắn lớp gác cửa kiểm soát chuyển hướng (tối đa 8 lần)"]
+    E --> F["Gửi yêu cầu tải dữ liệu"]
+    F --> G{"Máy chủ có chuyển hướng sang địa chỉ khác?"}
+    G -->|"Không"| H["Chuyển phản hồi cho bước thăm dò hoặc tải tệp"]
+    G -->|"Có"| I{"Chưa quá 8 lần và vẫn là địa chỉ web hợp lệ?"}
+    I -->|"Không"| J["Từ chối chuyển hướng nguy hiểm và báo lỗi"]
+    I -->|"Có"| K{"Cùng nguồn (giao thức, tên miền, cổng)?"}
+    K -->|"Khác nguồn"| L["Cắt bỏ Cookie và thông tin đăng nhập"]
+    K -->|"Cùng nguồn"| M["Giữ nguyên thông tin cần thiết"]
+    L --> N{"Bị hạ từ kết nối mã hóa xuống không mã hóa?"}
     M --> N
-    N -->|"Có"| O["Cắt bỏ thêm Referer"]
+    N -->|"Có"| O["Cắt bỏ thêm thông tin trang giới thiệu"]
     N -->|"Không"| F
     O --> F
 ```
@@ -976,24 +970,24 @@ if (isHttpsToHttpDowngrade && string.Equals(key, "Referer", StringComparison.Ord
 - **Phạm vi trung thực:** `FtpJob` luôn chạy **đơn luồng** (`Threads = 1`), **chưa hỗ trợ FTP đa luồng** và **chưa áp cấu hình Proxy** vào `FtpWebRequest`.
 
 #### B. Luồng hoạt động nghiệp vụ (Step-by-step + Sơ đồ)
-1. Khi `DownloadManager.StartAsync()` nhận URL có `uri.Scheme == Uri.UriSchemeFtp`, nó rẽ nhánh gọi `StartFtpAsync()`.
-2. `FtpProbe.InspectAsync()` tạo `FtpWebRequest` với `UsePassive = true`, `UseBinary = true`, gửi lệnh `SIZE` (`WebRequestMethods.Ftp.GetFileSize`) để lấy `ContentLength` (nếu server không hỗ trợ thì tiếp tục với `size = -1`).
-3. `DownloadManager.StartFtpAsync()` kiểm tra nếu đã có tệp + `.dlmeta` khớp `Url` và `TotalBytes` thì lấy `resumeOffset = meta.Segments[0].Downloaded`; nếu tải mới thì gọi `CheckDiskSpace()`.
-4. `FtpJob.DownloadOnceAsync()` gán `req.ContentOffset = offset` (khi `offset > 0`, .NET tự gửi `REST <offset>` trước `RETR`). Dùng `Task.Factory.FromAsync(req.BeginGetResponse, req.EndGetResponse, null)` để bắt **trực tiếp `WebException`** (không bị bọc trong `AggregateException`).
-5. **Nhánh fallback tự động:** Nếu `offset > 0` và `IsRestUnsupported(wex)` phát hiện mã `502` (`CommandNotImplemented`), `504`, `550` (`ActionNotTakenFileUnavailable`) hoặc thông điệp chứa `"REST"` → đặt `RestFallbackTriggered = true`, reset `_downloaded = 0`, xóa `.dlmeta`, rồi **gọi lại `DownloadOnceAsync(ct, allowRestFallback: false)` tải lại từ byte `0`**.
-6. Khi tải xong: tính `ChecksumHelper.ComputeSha256()`, xóa `.dlmeta`, rồi gọi `AntivirusScanner.ScanFileAsync()`.
+1. Khi nhận một liên kết bắt đầu bằng giao thức FTP, ứng dụng rẽ sang nhánh tải FTP riêng (chạy **đơn luồng** và chưa áp cấu hình Proxy).
+2. Đầu tiên, ứng dụng mở kết nối kiểu thụ động (client tự chủ động gọi sang để xuyên tường lửa gia đình), đặt chế độ truyền nhị phân để không làm biến dạng tệp, và hỏi dung lượng tệp từ máy chủ. Nếu máy chủ không trả lời kích thước, ứng dụng vẫn tiếp tục tải với kích thước chưa xác định.
+3. Tiếp đó, ứng dụng kiểm tra trên ổ đĩa: nếu là tải mới thì kiểm tra dung lượng trống trước; nếu đã có sẵn tệp tải dở kèm tệp tiến độ khớp đúng đường dẫn và tổng dung lượng thì lấy lại vị trí byte đã tải để nối tiếp.
+4. Khi bắt đầu tải, nếu có vị trí dở dang lớn hơn 0, ứng dụng yêu cầu máy chủ FTP **gửi tiếp từ đúng byte đó** bằng lệnh nối tiếp tiêu chuẩn, rồi ghi trực tiếp vào tệp đích qua bộ đệm đọc 80 KB và vẫn đi qua bộ giới hạn tốc độ chung toàn ứng dụng.
+5. **Nhánh tự chữa lỗi khi máy chủ cũ không hiểu lệnh nối tiếp:** Nếu máy chủ trả về các mã từ chối lệnh nối tiếp (502, 504 hoặc 550), ứng dụng không bị kẹt thử lại vô ích mà tự động xóa tệp tiến độ cũ, đưa bộ đếm về 0 và **tải lại trọn tệp từ đầu một cách tự động**.
+6. Khi tải xong, ứng dụng vẫn tính mã băm SHA-256 kiểm tra toàn vẹn, xóa tệp tiến độ tạm và chuyển sang quét mã độc bằng Windows Defender như mọi lượt tải HTTP khác.
 
 ```mermaid
 flowchart TD
-    A["URL bắt đầu bằng ftp://"] --> B["DownloadManager.StartFtpAsync()"]
-    B --> C["FtpProbe.InspectAsync(): PASV + GetFileSize (SIZE)"]
-    C --> D["Tạo FtpJob (đơn luồng, resumeOffset từ .dlmeta nếu có)"]
-    D --> E["DownloadOnceAsync(offset): FtpWebRequest + ContentOffset = offset"]
-    E -->|"Thành công"| F["PumpAsync (buffer 80 KB + SpeedLimiter) -> FileStream bufferSize=1"]
-    E -->|"WebException 502 / 504 / 550 (REST lỗi) và offset > 0"| G["RestFallbackTriggered = true, _downloaded = 0, xóa .dlmeta"]
-    G --> H["Tải lại từ offset = 0 (allowRestFallback = false)"]
+    A["Người dùng dán liên kết FTP"] --> B["Rẽ sang nhánh tải FTP đơn luồng (không áp Proxy)"]
+    B --> C["Hỏi kích thước tệp ở chế độ thụ động và truyền nhị phân"]
+    C --> D["Kiểm tra dung lượng đĩa hoặc lấy vị trí dở dang nếu tải tiếp"]
+    D --> E["Gửi yêu cầu tải (kèm vị trí nối tiếp nếu lớn hơn 0)"]
+    E -->|"Máy chủ chấp nhận"| F["Đọc dữ liệu qua bộ giới hạn tốc độ chung và ghi thẳng vào tệp đích"]
+    E -->|"Máy chủ từ chối nối tiếp (502, 504 hoặc 550)"| G["Xóa tiến độ cũ và đưa vị trí tải về 0"]
+    G --> H["Tự động tải lại trọn vẹn từ đầu"]
     H --> F
-    F --> I["Hoàn tất -> SHA-256 -> Xóa .dlmeta -> Quét Defender"]
+    F --> I["Tính mã băm xác thực, xóa tệp tiến độ và quét mã độc"]
 ```
 
 #### C. Bản đồ File & Code cốt lõi
@@ -1067,38 +1061,38 @@ private static bool IsRestUnsupported(WebException wex)
 - **Nguyên tắc đặc quyền tối thiểu (Manifest V3):** Trong `BrowserExtension/manifest.json`, Extension chỉ xin đúng **4 quyền**: `downloads`, `storage`, `contextMenus`, `notifications` và `host_permissions` chỉ là `http://127.0.0.1:8989/*`, `http://localhost:8989/*`. **Không xin `cookies`, không dùng `<all_urls>`, không thu thập Cookie.**
 
 #### B. Luồng hoạt động nghiệp vụ (Step-by-step + Sơ đồ)
-1. Người dùng bấm tải file trên Chrome/Edge → Chrome kích hoạt sự kiện **`chrome.downloads.onDeterminingFilename`** (thời điểm đã theo hết redirect và có `finalUrl`, tên file, MIME, dung lượng).
-2. `handleDownloadCapture()` (`background.js`) bỏ qua URL nội bộ (`blob:`, `data:`, `chrome://`, `edge://`, `about:`), đối chiếu đuôi tệp hoặc MIME với danh sách trong `chrome.storage.sync`.
-3. Gọi **`pingServer()`** (`GET /ping`, timeout **600 ms**, cache 1,5 giây, kèm `X-DUT-Token`).
-   - **Nếu App đang đóng:** gọi `suggest({ filename: item.filename })` để trình duyệt tự tải bình thường!
-   - **Nếu App đang mở:** gọi `chrome.downloads.cancel(item.id)`, `suggest()`, `chrome.downloads.erase()`, rồi `POST /capture` gửi JSON (`url`, `fileName`, `referrer`, `totalBytes`, `mime`, `autoStart`, `userAgent`) kèm header `X-DUT-Token`.
-4. `BrowserExtensionServer.ProcessRequestAsync()` kiểm tra tuần tự 4 lớp bảo mật: (1) **`IsOriginAllowed(origin)`** parse URI chặt chẽ + đối chiếu `AllowedExtensionIds`, (2) **`IsAuthorized(req)`** so sánh `X-DUT-Token` bằng **`FixedTimeEquals`**, (3) **`MaxPayloadBytes = 64 KiB`** (vượt → `413`), (4) kiểm tra URL hợp lệ (`http`/`https`/`ftp`, dài `<= 8,192`, không `\r\n\0`, sai → `400`).
-5. Hợp lệ → phát sự kiện `LinkCaptured` → `Form1.OnBrowserLinkCaptured()` gọi **`BringToFrontAndRestore(maximize: true)`** (`SW_MAXIMIZE = 3`, đưa cửa sổ phóng to lên tiền cảnh) và gửi `BROWSER_LINK_CAPTURED` sang `download.js`.
-6. `download.js` (`handleBrowserLinkCaptured`) đóng các modal đang mở, chuyển về tab Trang chủ, tự điền `#url`, `#custom-file-name`, thư mục lưu mặc định, tạo hiệu ứng phát sáng `browser-captured-glow`, hiện Toast, và nếu bật `autoStart` trong popup Extension thì tự bấm tải sau `600 ms`.
+1. Khi bạn bấm tải một tệp trên Chrome hoặc Edge, trình duyệt chờ giải quyết xong mọi bước chuyển hướng để có đường dẫn cuối cùng, tên tệp thật, kiểu tệp và dung lượng rồi báo sang tiện ích mở rộng.
+2. Tiện ích kiểm tra nhanh: bỏ qua các đường dẫn nội bộ của trình duyệt và đối chiếu đuôi mở rộng (hoặc loại nội dung) với danh sách bạn đang bật trong cửa sổ popup. Đặc biệt tiện ích **không hề thu thập Cookie**.
+3. Sau đó tiện ích gửi một tín hiệu hỏi thăm nhanh tới cổng nội bộ của ứng dụng máy tính (chờ tối đa 0,6 giây):
+   - **Nếu ứng dụng máy tính đang tắt:** Tiện ích tuyệt đối **không hủy lượt tải**, mà nhường lại ngay để trình duyệt tự tải bình thường.
+   - **Nếu ứng dụng máy tính đang mở:** Tiện ích hủy lượt tải mặc định trên trình duyệt, dọn khỏi thanh tải về rồi đóng gói thông tin liên kết (đường dẫn cuối, tên tệp, trang giới thiệu, dung lượng, tùy chọn tự tải ngay) gửi sang ứng dụng kèm **mã xác thực bí mật**.
+4. Ứng dụng máy tính kiểm tra tuần tự **4 lớp bảo vệ**: xác minh nguồn gửi đúng định dạng và khớp danh sách tiện ích cho phép (nếu có cài đặt), đối chiếu mã xác thực bí mật theo cách chống đoán thời gian, chặn nội dung quá lớn (vượt trần 64 KB), và xác nhận đường dẫn tải hợp lệ (chỉ chấp nhận web hoặc FTP, không chứa ký tự điều khiển).
+5. Khi vượt qua đủ 4 lớp, ứng dụng **tự động khôi phục và phóng to cửa sổ chính toàn màn hình**, đưa lên trước mặt bạn.
+6. Giao diện lập tức đóng các hộp thoại phụ đang mở, chuyển về trang chủ, tự điền sẵn đường dẫn, tên tệp và thư mục lưu mặc định, làm nổi bật viền ô nhập bằng hiệu ứng phát sáng kèm thông báo nhỏ. Nếu bạn có bật chế độ **tự động tải ngay** trên popup tiện ích thì ứng dụng tự bấm tải giúp sau khoảng 0,6 giây.
 
 ```mermaid
 sequenceDiagram
-    participant U as Người dùng (Chrome/Edge)
-    participant EX as Extension (background.js)
-    participant IPC as BrowserExtensionServer (8989)
-    participant F1 as Form1 (Win32)
-    participant UI as download.js (WebView2)
+    participant U as Người dùng trên trình duyệt
+    participant EX as Tiện ích mở rộng
+    participant IPC as Cổng tiếp nhận nội bộ
+    participant W as Cửa sổ ứng dụng chính
+    participant UI as Giao diện nhập tải
 
-    U->>EX: Bấm tải file (.zip/.mp4/.exe...) -> onDeterminingFilename
-    EX->>IPC: GET /ping (timeout 600ms)
-    alt Desktop App ĐANG TẮT
-        IPC--xEX: Timeout / Connection Refused
-        EX->>U: Không hủy! Gọi suggest() để Chrome tự tải bình thường
-    else Desktop App ĐANG MỞ
-        IPC-->>EX: 200 OK {"status":"ok"}
-        EX->>U: chrome.downloads.cancel() + erase()
-        EX->>IPC: POST /capture (X-DUT-Token, JSON <= 64 KB)
-        IPC->>IPC: IsOriginAllowed -> FixedTimeEquals(Token) -> Check Size & URL
-        IPC-->>EX: 200 OK {"success":true}
-        IPC->>F1: LinkCaptured(dto)
-        F1->>F1: ShowWindow(SW_MAXIMIZE) + SetForegroundWindow()
-        F1->>UI: PostWebMessageAsString (BROWSER_LINK_CAPTURED)
-        UI->>UI: Đóng modal, điền URL & tên tệp, phát sáng form (tự tải nếu autoStart)
+    U->>EX: Bấm tải tệp (trình duyệt đã tìm xong đường dẫn cuối)
+    EX->>IPC: Hỏi thăm xem ứng dụng có đang mở không (chờ tối đa 0,6 giây)
+    alt Ứng dụng đang tắt
+        IPC--xEX: Không phản hồi
+        EX->>U: Không hủy, nhường trình duyệt tự tải bình thường
+    else Ứng dụng đang mở
+        IPC-->>EX: Xác nhận đang hoạt động
+        EX->>U: Hủy lượt tải mặc định trên trình duyệt
+        EX->>IPC: Gửi thông tin liên kết kèm mã xác thực (tối đa 64 KB)
+        IPC->>IPC: Kiểm tra nguồn gửi, mã xác thực, dung lượng và đường dẫn
+        IPC-->>EX: Báo đã tiếp nhận thành công
+        IPC->>W: Báo có liên kết mới từ trình duyệt
+        W->>W: Phóng to toàn màn hình và đưa cửa sổ lên trên cùng
+        W->>UI: Chuyển thông tin liên kết lên giao diện
+        UI->>UI: Đóng hộp thoại phụ, tự điền ô tải và phát sáng (tự tải nếu bật)
     end
 ```
 
@@ -1192,26 +1186,26 @@ try { Invoke-WebRequest -Method POST -Uri "http://127.0.0.1:8989/capture" -Heade
 - **Ví dụ đời thực:** Giống **viết một công thức nhân bản hóa đơn** `vol_[1-2]/chuong_[01-03].pdf` — máy tự sinh ra đúng tích Descartes `2 × 3 = 6` đường link sạch sẽ và xếp gọn vào hàng đợi FIFO (kết hợp cơ chế `_pendingQueue` để không làm nghẽn mạng).
 
 #### B. Luồng hoạt động nghiệp vụ (Step-by-step + Sơ đồ)
-1. Người dùng nhập URL chứa quy luật trực tiếp ở ô chính (hoặc mở hộp thoại **Tải nhiều link (Batch)** → nhập danh sách / bấm **Nhập từ file** để gửi `IMPORT_BATCH_FILE`).
-2. Với nút nhập file, `MessageHandler.HandleImportBatchFile()` mở `OpenFileDialog` (`*.txt;*.csv`), đọc nội dung và gọi `UrlPatternExpander.ExtractUrlsFromContent()` (bỏ dòng chú thích `#` và `//`, lọc trùng không phân biệt hoa thường, tự mở rộng cả các dòng chứa quy luật).
-3. Khi bấm bắt đầu tải, JS gửi `START_BATCH_DOWNLOAD` (hoặc `START_DOWNLOAD` có mẫu) xuống `MessageHandler.HandleStartDownloadAsync()`.
-4. `UrlPatternExpander.HasPattern()` kiểm tra regex có chứa `[số-số:bước]`, `[chữ-chữ:bước]` hoặc `[a,b,c]` (phân biệt an toàn với IPv6 `http://[::1]/`).
-5. `UrlPatternExpander.Expand()` gọi đệ quy `ExpandRecursive()` để nhân tích Descartes giữa nhiều ngoặc vuông lồng nhau, giới hạn tối đa **`500` URL/mẫu** (`1,000` URL khi nạp từ file) để bảo vệ RAM và hàng đợi.
-6. Mỗi URL sinh ra được tạo 1 `taskId` riêng (và mở rộng tên tùy chỉnh qua `ExpandCustomName()` nếu có), rồi đưa tuần tự vào `DownloadManager.StartAsync()` — đi qua `_pendingQueue` nên cực kỳ an toàn cho socket!
+1. Bạn có thể gõ thẳng một đường dẫn chứa quy luật ở ô chính, hoặc mở hộp thoại **Tải nhiều link** để dán nhiều dòng và chọn tệp danh sách từ máy tính.
+2. Nếu bạn bấm **Nhập từ file**, ứng dụng mở hộp thoại chọn tệp văn bản hoặc bảng dữ liệu, bỏ qua các dòng ghi chú mở đầu bằng dấu thăng hoặc dấu gạch chéo kép, lọc bỏ các liên kết bị trùng lặp không phân biệt hoa thường, đồng thời tự mở rộng luôn những dòng có chứa quy luật (giới hạn tối đa 1.000 liên kết mỗi lần nhập tệp).
+3. Khi bạn bấm bắt đầu tải, giao diện gửi toàn bộ danh sách xuống bộ xử lý phía sau.
+4. Với từng dòng, ứng dụng kiểm tra xem trong cặp ngoặc vuông có đúng là quy luật hợp lệ hay không: dải số nguyên có thể kèm đệm số 0 và bước nhảy, dải chữ cái, hoặc danh sách lựa chọn cách nhau bằng dấu phẩy. Những địa chỉ dạng mạng thế hệ mới có cặp dấu hai chấm liên tiếp sẽ được giữ nguyên để không nhận nhầm.
+5. Nếu có nhiều cặp ngoặc vuông lồng nhau trong cùng một liên kết, ứng dụng tự nhân tổ hợp để sinh ra trọn bộ các địa chỉ đích (đặt trần an toàn tối đa 500 liên kết cho mỗi mẫu để tránh tràn bộ nhớ).
+6. Mỗi liên kết sinh ra được cấp một mã tác vụ riêng (kèm tên tệp tùy chỉnh tương ứng nếu bạn cũng nhập mẫu tên), rồi lần lượt đưa vào hàng đợi theo thứ tự vào trước ra trước — những tác vụ vượt trần chạy đồng thời sẽ nằm chờ êm ái chứ không mở kết nối ồ ạt.
 
 ```mermaid
 flowchart TD
-    A["Người dùng nhập mẫu URL hoặc chọn file .txt/.csv"] --> B{"Nguồn nhập"}
-    B -->|"File .txt/.csv"| C["IMPORT_BATCH_FILE -> ExtractUrlsFromContent (max 1000)"]
-    B -->|"Form / Batch Modal"| D["START_DOWNLOAD / START_BATCH_DOWNLOAD"]
-    C --> E["Hiển thị danh sách URL trên Batch Modal"]
+    A["Người dùng nhập mẫu đường dẫn hoặc chọn tệp danh sách"] --> B{"Nguồn dữ liệu"}
+    B -->|"Tệp văn bản hoặc bảng"| C["Đọc tệp, bỏ dòng chú thích, lọc trùng và mở rộng quy luật (tối đa 1000)"]
+    B -->|"Nhập trực tiếp trên giao diện"| D["Gửi yêu cầu tải xuống bộ xử lý"]
+    C --> E["Hiện trước danh sách liên kết trên hộp thoại"]
     E --> D
-    D --> F{"UrlPatternExpander.HasPattern(url)?"}
-    F -->|"Có (loại trừ IPv6 ::)"| G["ExpandRecursive() tích Descartes (max 500/mẫu)"]
-    F -->|"Không"| H["Giữ nguyên 1 URL"]
-    G --> I["Mở rộng tên tùy chỉnh ExpandCustomName()"]
+    D --> F{"Có chứa quy luật hợp lệ (tránh nhầm địa chỉ mạng mới)?"}
+    F -->|"Có"| G["Nhân tổ hợp đệ quy mọi cặp ngoặc vuông (tối đa 500 mỗi mẫu)"]
+    F -->|"Không"| H["Giữ nguyên một liên kết duy nhất"]
+    G --> I["Tự đặt tên tệp tương ứng nếu có nhập mẫu tên"]
     H --> I
-    I --> J["Đưa từng task vào DownloadManager.StartAsync() (_pendingQueue FIFO)"]
+    I --> J["Đưa từng tác vụ vào hàng đợi tải theo thứ tự trước sau"]
 ```
 
 #### C. Bản đồ File & Code cốt lõi
@@ -1277,24 +1271,23 @@ if (results.Count > maxCount) break;
 - **Ranh giới bắt buộc nhớ:** `DownloadScheduler` dùng `System.Threading.Timer`, **chỉ hoạt động khi ứng dụng đang mở** — **không tự đánh thức máy tính từ chế độ Sleep**.
 
 #### B. Luồng hoạt động nghiệp vụ (Step-by-step + Sơ đồ)
-1. Người dùng vào **Cài đặt → Lập lịch**, bật hẹn giờ (`StartTime` `HH:mm`), chọn `MissedSchedulePolicy` (`skip`/`catchup`), chọn hành động sau khi tải xong (`none` / `sleep` / `shutdown`) → JS gửi `SAVE_SCHEDULE`.
-2. `MessageHandler.HandleSaveSchedule()` cập nhật `settings.json` (nếu đổi `StartTime` thì reset `LastTriggeredKey = ""`, giữ nguyên nếu giờ không đổi) và gọi `_scheduler.UpdateSettings()`.
-3. Mỗi `1 giây`, `DownloadScheduler.CheckNow()` đối chiếu `_clock()` với `StartTime`:
-   - Kích hoạt nếu `(isExactMinute || (isPastToday && allowCatchUp)) && _lastTriggerKey != todayKey`.
-   - **Ghi ngay `LastTriggeredKey` xuống `settings.json`** trước khi gọi `SchedulerTriggered` → `StartAllQueuedOrPausedDownloads()` để chống lặp nếu app restart ngay trong cùng phút!
-4. Trong suốt lúc còn tác vụ tải (`active > 0`), `DownloadManager.CheckAndProcessQueue()` gọi `PowerManagementHelper.PreventSleep()` (`SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)`). Khi hết sạch tác vụ tải và hàng đợi trống, gọi `AllowSleep()` (`ES_CONTINUOUS`) và phát sự kiện `AllDownloadsCompleted`.
-5. Nếu `ActionOnComplete` là `sleep` hoặc `shutdown`, `DownloadScheduler.StartCountdown()` đếm ngược `60 giây` (nếu `shutdown`, gọi luôn `shutdown.exe /s /t 60`), gửi `POWER_ACTION_COUNTDOWN` mỗi giây lên modal đếm ngược trên UI. Người dùng có thể bấm **Hủy (`CANCEL_POWER_ACTION` → `shutdown.exe /a`)** hoặc **Thực hiện ngay (`EXECUTE_POWER_ACTION_NOW`)**.
+1. Trong mục **Lập lịch** của Cài đặt, bạn bật hẹn giờ, chọn khung giờ bắt đầu trong ngày, chọn cách xử lý nếu mở máy trễ giờ hẹn (**bỏ qua lịch đã lỡ** làm mặc định hoặc **chạy bù đúng một lần trong ngày**), và chọn hành động sau khi tải xong (không làm gì, cho máy ngủ, hoặc tắt máy tính).
+2. Khi bạn lưu cài đặt, nếu bạn **giữ nguyên khung giờ cũ** thì ứng dụng vẫn nhớ dấu vết lần đã kích hoạt trong ngày; còn nếu bạn **đổi sang giờ mới**, ứng dụng xóa dấu vết cũ để lịch mới được phép chạy trong ngày hôm nay.
+3. Khi ứng dụng đang mở, cứ mỗi giây bộ lập lịch so sánh đồng hồ hiện tại với giờ hẹn (lưu ý ứng dụng **không tự đánh thức máy tính từ chế độ ngủ**):
+   - Khi đúng phút hẹn (hoặc đã trễ giờ trong ngày nhưng bạn chọn chế độ chạy bù) **và** lịch ngày hôm nay chưa từng chạy, ứng dụng lập tức **ghi bền vững dấu vết ngày giờ đã kích hoạt xuống tệp cài đặt** trước khi khởi động toàn bộ các tác vụ đang tạm dừng hoặc chờ tải. Nhờ vậy dù có tắt mở lại ứng dụng ngay trong cùng phút đó cũng không bao giờ bị kích hoạt lặp lần hai.
+4. Suốt thời gian vẫn còn ít nhất một tác vụ đang tải, ứng dụng báo với Windows giữ hệ thống luôn tỉnh táo để không tự ngủ giữa chừng. Khi toàn bộ hàng đợi đã hoàn tất sạch sẽ, ứng dụng trả lại chế độ quản lý nguồn điện bình thường cho Windows.
+5. Nếu bạn có đặt hành động **ngủ** hoặc **tắt máy**, ứng dụng mở hộp thoại đếm ngược **60 giây** cập nhật từng giây lên màn hình (riêng chế độ tắt máy có hẹn giờ đồng bộ với lệnh tắt máy của Windows). Bạn luôn có thể bấm **Hủy** để dừng ngay lập tức, hoặc bấm **Thực hiện ngay** nếu không muốn chờ hết 60 giây.
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Idle: Khởi động DownloadScheduler
-    Idle --> Triggered: isExactMinute hoặc (isPastToday và catchup) và chưa khớp LastTriggeredKey
-    Triggered --> Idle: Ghi bền vững LastTriggeredKey + StartAllQueuedOrPausedDownloads()
-    Idle --> PreventingSleep: DownloadManager active > 0 (ES_SYSTEM_REQUIRED)
-    PreventingSleep --> CountingDown: AllDownloadsCompleted và action != none (AllowSleep trước)
-    CountingDown --> Idle: Người dùng bấm Hủy (shutdown /a)
-    CountingDown --> ExecuteAction: Hết 60s hoặc bấm Thực hiện ngay
-    ExecuteAction --> [*]: shutdown.exe /s /t 1 hoặc SleepSystem()
+    [*] --> Chờ_Lịch: Mở ứng dụng và nạp lịch đã lưu
+    Chờ_Lịch --> Đã_Kích_Hoạt: Đúng giờ hẹn (hoặc lỡ giờ và bật chạy bù) và hôm nay chưa chạy
+    Đã_Kích_Hoạt --> Chờ_Lịch: Ghi bền vững dấu vết đã chạy và khởi động hàng đợi tải
+    Chờ_Lịch --> Giữ_Máy_Thức: Có tác vụ đang tải (ngăn Windows tự ngủ)
+    Giữ_Máy_Thức --> Đếm_Ngược_60s: Tải xong toàn bộ và có chọn ngủ hoặc tắt máy (cho phép ngủ lại trước)
+    Đếm_Ngược_60s --> Chờ_Lịch: Người dùng bấm Hủy bỏ
+    Đếm_Ngược_60s --> Thực_Thi_Nguồn: Hết 60 giây hoặc bấm Thực hiện ngay
+    Thực_Thi_Nguồn --> [*]: Cho máy ngủ hoặc tắt máy tính
 ```
 
 #### C. Bản đồ File & Code cốt lõi
@@ -1368,22 +1361,27 @@ shutdown /a
 - **Giám sát CPU/RAM (`chart-monitor.js`), Theme & `i18n.js`:** Cứ mỗi `500 ms`, C# đọc thời gian CPU thật của tiến trình (`Process.GetCurrentProcess().TotalProcessorTime`), `WorkingSet64` và tổng RAM vật lý qua Win32 `GlobalMemoryStatusEx` (**không dùng `PerformanceCounter`**) rồi đẩy xuống vẽ 3 biểu đồ Chart.js. Theme hỗ trợ Sáng/Tối/Hệ thống qua thuộc tính `data-theme`, còn đa ngôn ngữ VI/EN đồng bộ cả UI WebView2 lẫn menu chuột phải System Tray (`Form1.UpdateTrayLanguage`).
 
 #### B. Luồng hoạt động nghiệp vụ (Step-by-step + Sơ đồ)
-1. **Ngay khi `DownloadJob` (hoặc `FtpJob`) hoàn tất tải:** tính `ChecksumHelper.ComputeSha256(TargetPath)` trong `Task.Run()` → cập nhật trạng thái `Completed`, xóa `.dlmeta`, phát âm thanh **`SystemSounds.Asterisk`** (nếu bật `PlaySoundOnCompletion`) và hiện Windows Toast/BalloonTip (bấm vào mở tệp ngay).
-2. **Tự động quét Defender:** Gọi `AntivirusScanner.ScanFileAsync(TargetPath)` → tìm `MpCmdRun.exe` (ưu tiên `C:\Program Files\Windows Defender\`, sau đó bản mới nhất trong `C:\ProgramData\Microsoft\Windows Defender\Platform`) → chạy ẩn `-Scan -ScanType 3 -File "..." -DisableRemediation` (timeout 60s) → `InterpretScanOutput()` trả 1 trong 4 trạng thái: **`safe`**, **`threat`**, **`error`**, **`not_available`** → cập nhật DB & gửi `VIRUS_SCAN_RESULT` (hoặc `DOWNLOAD_PROGRESS`) lên UI.
-3. **Bảo vệ khi người dùng bấm "Mở file":** `MessageHandler.HandleOpenFile()` kiểm tra DB; nếu `VirusScanStatus == "threat"` thì bật hộp thoại cảnh báo đỏ bắt xác nhận Yes/No trước khi chạy `Process.Start()`.
-4. **Kiểm tra Checksum thủ công:** Bấm nút **Mã băm** trên thẻ tệp → nhập mã kỳ vọng (tự nhận dạng 32 ký tự = MD5, 64 ký tự = SHA-256) → `VERIFY_HASH` → `HandleVerifyHashAsync()` → trả `HASH_RESULT`.
-5. **Telemetry 500 ms:** `_metricsTimer` gọi `SendPerformanceMetrics()` mỗi `500 ms` → `chart-monitor.js` vẽ 3 biểu đồ (Speed, CPU %, RAM MB) với cửa sổ 30s / 60s / 2 phút.
+1. **Ngay sau khi một tệp tải xong và vượt qua kiểm toán toàn vẹn:** Ứng dụng tự động đọc tệp theo từng khối 1 MB để tính mã dấu vân tay SHA-256 (nên không làm tràn bộ nhớ dù tệp rất lớn), chuyển thẻ tải sang trạng thái **Hoàn thành**, xóa tệp tiến độ tạm, phát tiếng chuông nhẹ của Windows (nếu bạn bật âm thanh) và hiện thông báo góc màn hình để bấm mở tệp ngay.
+2. **Tự động quét mã độc bằng Windows Defender:** Ngay kế tiếp, ứng dụng tìm công cụ quét dòng lệnh chính thức của Windows Defender trên máy (ưu tiên thư mục mặc định rồi đến bản cập nhật mới nhất của hệ thống), chạy ẩn ở chế độ **chỉ kiểm tra, không tự ý xóa tệp** với giới hạn chờ 60 giây. Khi xong, ứng dụng đọc kỹ **cả mã thoát lẫn toàn bộ chữ phản hồi** để phân loại đúng 1 trong 4 trạng thái:
+   - **Không khả dụng:** dịch vụ Windows Defender đang tắt hoặc máy không có công cụ.
+   - **Quét thất bại:** gặp lỗi hệ thống, tệp đang bị khóa hoặc hết thời gian chờ.
+   - **Phát hiện mối đe dọa:** báo cảnh báo đỏ nổi bật trên thẻ tải.
+   - **Không phát hiện mối đe dọa trong lần quét hiện tại:** gắn huy hiệu xanh thận trọng (không bao giờ khẳng định "an toàn tuyệt đối").
+   Kết quả được lưu lại vào lịch sử và cập nhật thẳng lên thẻ tải.
+3. **Bảo vệ lúc bạn bấm Mở file:** Nếu tệp đang mang cảnh báo phát hiện mối đe dọa, ứng dụng bật hộp thoại cảnh báo đỏ bắt bạn xác nhận rõ ràng trước khi mở; nếu tệp vẫn đang trong quá trình quét thì hỏi bạn có muốn đợi quét xong rồi mới mở hay không.
+4. **Kiểm tra mã băm thủ công:** Khi bạn bấm nút **Mã băm** trên thẻ tệp và dán mã tham chiếu, ứng dụng tự nhận dạng độ dài (32 ký tự là MD5, 64 ký tự là SHA-256), tính toán ở nền rồi trả kết quả khớp hay không khớp ngay trên hộp thoại.
+5. **Theo dõi hiệu năng, giao diện sáng/tối và đa ngôn ngữ:** Cứ mỗi nửa giây, ứng dụng tự đo tổng tốc độ mạng, phần trăm CPU thực tế của tiến trình và mức RAM tiêu thụ so với tổng RAM máy để đẩy lên vẽ 3 biểu đồ mượt mà. Khi bạn đổi giao diện sáng/tối/hệ thống hoặc chuyển ngôn ngữ Việt–Anh, toàn bộ màn hình chính, huy hiệu quét virus lẫn thực đơn chuột phải ở khay hệ thống đều đổi đồng bộ theo ngay.
 
 ```mermaid
 flowchart TD
-    A["Tải xong -> VerifyIntegrity() OK"] --> B["ChecksumHelper.ComputeSha256() (buffer 1 MB)"]
-    B --> C["State = Completed, xóa .dlmeta, phát Asterisk, hiện BalloonTip"]
-    C --> D["AntivirusScanner.ScanFileAsync(): MpCmdRun.exe -Scan -ScanType 3 -DisableRemediation"]
-    D --> E["InterpretScanOutput(exitCode, stdout + stderr)"]
-    E -->|"0x800106ba / 0x80070422 / disabled"| F["not_available (Defender không khả dụng)"]
-    E -->|"CmdTool: Failed / was skipped / mã lạ"| G["error (Quét thất bại)"]
-    E -->|"ExitCode 2 + LIST OF DETECTED THREATS"| H["threat (Cảnh báo đỏ + hỏi xác nhận khi mở file)"]
-    E -->|"ExitCode 0/2 + found no threats"| I["safe (Không phát hiện mối đe dọa trong lần quét hiện tại)"]
+    A["Tải xong và vượt qua kiểm toán toàn vẹn"] --> B["Tính mã băm SHA-256 theo từng khối 1 MB"]
+    B --> C["Đánh dấu Hoàn thành, xóa tệp tiến độ, phát chuông và hiện thông báo góc màn hình"]
+    C --> D["Gọi ngầm Windows Defender ở chế độ chỉ quét, không tự xóa tệp"]
+    D --> E["Đọc kết hợp cả mã thoát lẫn nội dung phản hồi để tránh báo nhầm"]
+    E -->|"Dịch vụ tắt hoặc thiếu công cụ"| F["Defender không khả dụng"]
+    E -->|"Lỗi lệnh hoặc tệp bị khóa bỏ qua"| G["Quét thất bại"]
+    E -->|"Có danh sách mối đe dọa"| H["Cảnh báo đỏ và hỏi xác nhận trước khi mở tệp"]
+    E -->|"Xác nhận không thấy mối đe dọa"| I["Không phát hiện mối đe dọa trong lần quét hiện tại"]
 ```
 
 #### C. Bản đồ File & Code cốt lõi
